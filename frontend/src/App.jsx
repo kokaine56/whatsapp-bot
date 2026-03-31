@@ -5,33 +5,34 @@ import {
   CheckCircle2, 
   Plus, 
   Trash2, 
-  Info,
-  Clock,
-  History,
   QrCode,
   ShieldCheck,
   Smartphone,
   LogOut,
   Terminal,
   Play,
-  Pause,
   Database,
   Layers,
   Loader2,
-  Link
+  AlertTriangle,
+  Timer,
+  Lock,
+  KeyRound
 } from 'lucide-react';
 
 const App = () => {
+  // --- Auth State ---
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [accessKey, setAccessKey] = useState('');
+  const [authError, setAuthError] = useState(false);
+
+  // --- App State ---
   const [numbersInput, setNumbersInput] = useState('');
-  const [message, setMessage] = useState('Hello, this is a message for {id}!');
-  const [useButton, setUseButton] = useState(false);
-  const [buttonText, setButtonText] = useState('Visit Website');
-  const [buttonUrl, setButtonUrl] = useState('https://');
-  
+  const [message, setMessage] = useState('Hello {name}, your order #{id} is ready!');
   const [queue, setQueue] = useState([]);
-  const [logs, setLogs] = useState([]);
-  const [status, setStatus] = useState('DISCONNECTED'); // DISCONNECTED, PAIRING, CONNECTED
+  const [status, setStatus] = useState('DISCONNECTED'); 
   const [qrData, setQrData] = useState(null);
+  const [delayInterval, setDelayInterval] = useState(30);
   
   const [consoleOutput, setConsoleOutput] = useState([
     { time: new Date().toLocaleTimeString(), msg: "UI Initialized. Waiting for Local Node Server..." }
@@ -43,8 +44,22 @@ const App = () => {
     setConsoleOutput(prev => [{ time: new Date().toLocaleTimeString(), msg }, ...prev].slice(0, 50));
   };
 
-  // 1. Live Server Polling
+  // --- Auth Handler ---
+  const handleLogin = (e) => {
+    e.preventDefault();
+    if (accessKey === '911612') {
+      setIsAuthenticated(true);
+      setAuthError(false);
+    } else {
+      setAuthError(true);
+      setAccessKey('');
+    }
+  };
+
+  // 1. Live Server Polling (Only runs if authenticated)
   useEffect(() => {
+    if (!isAuthenticated) return;
+
     const checkServerStatus = async () => {
       try {
         const res = await fetch('/api/status');
@@ -72,7 +87,7 @@ const App = () => {
 
     const interval = setInterval(checkServerStatus, 2000);
     return () => clearInterval(interval);
-  }, [status]);
+  }, [status, isAuthenticated]);
 
   const handleConnect = () => {
     setStatus('PAIRING');
@@ -128,285 +143,326 @@ const App = () => {
     setNumbersInput('');
   };
 
-  // 2. Real Automated Sending Execution
   const startBulkProcess = async () => {
     if (status !== 'CONNECTED' || queue.length === 0) return;
     setIsProcessing(true);
-    addLog("Compiling payloads & dispatching to Node Engine...");
-
-    const pending = queue.filter(i => i.status === 'pending');
     
-    const payload = pending.map(item => {
-      let personalized = message
+    const pending = queue.filter(i => i.status === 'pending');
+    addLog(`Starting campaign for ${pending.length} contacts with anti-ban gaps...`);
+
+    let completed = 0;
+
+    for (let i = 0; i < pending.length; i++) {
+      const item = pending[i];
+      const personalized = message
         .replace(/{name}/g, item.name)
         .replace(/{id}/g, item.varId);
-        
-      // GUARANTEED DELIVERY FIX: Since native interactive buttons are blocked by Meta for standard accounts,
-      // we append the "button" cleanly as a call-to-action link at the bottom of the text.
-      if (useButton && buttonText && buttonUrl) {
-        personalized += `\n\n🔗 *${buttonText}*\n${buttonUrl}`;
-      }
-        
-      return { 
-        id: item.id, 
-        number: item.number, 
-        name: item.name, 
-        message: personalized,
-        button: useButton && buttonText && buttonUrl ? { text: buttonText, url: buttonUrl } : null
-      };
-    });
 
-    try {
-      const res = await fetch('/api/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ queue: payload })
-      });
+      try {
+        const res = await fetch('/api/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ 
+            queue: [{ id: item.id, number: item.number, name: item.name, message: personalized }] 
+          })
+        });
 
-      if (res.ok) {
-        addLog("Node Engine accepted payload. Automated sending initiated.");
-        
-        let completed = 0;
-        const uiInterval = setInterval(() => {
-          if (completed >= pending.length) {
-            clearInterval(uiInterval);
-            setIsProcessing(false);
-            setProgress(0);
-            addLog("All tasks completed by backend.");
-            return;
-          }
-
-          const currentItem = pending[completed];
-          
-          setQueue(prev => prev.map(q => q.id === currentItem.id ? { ...q, status: 'sent' } : q));
-          setLogs(prev => [{
-            id: Date.now() + Math.random(),
-            number: currentItem.number,
-            name: currentItem.name,
-            timestamp: Date.now()
-          }, ...prev].slice(0, 100));
-          
-          addLog(`Confirmed dispatch to ${currentItem.number}`);
-          
+        if (res.ok) {
+          setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'sent' } : q));
           completed++;
           setProgress((completed / pending.length) * 100);
-          
-        }, 4500);
+          addLog(`[${completed}/${pending.length}] Dispatched to ${item.number}`);
 
-      } else {
-        addLog("Node Engine rejected payload.");
-        setIsProcessing(false);
+          if (i < pending.length - 1) {
+            const baseMs = delayInterval * 1000;
+            const minMs = baseMs * 0.7; 
+            const maxMs = baseMs * 1.3; 
+            const randomizedDelay = Math.floor(Math.random() * (maxMs - minMs + 1) + minMs);
+            
+            addLog(`Human simulation: Resting for ${(randomizedDelay / 1000).toFixed(1)}s...`);
+            await new Promise(resolve => setTimeout(resolve, randomizedDelay));
+          }
+        } else {
+          addLog(`Failed payload for ${item.number}.`);
+        }
+      } catch (err) {
+        addLog("Network Error: Could not reach Node Engine.");
+        break; 
       }
-    } catch (err) {
-      addLog("Network Error: Could not reach Node Engine.");
-      setIsProcessing(false);
     }
+
+    setIsProcessing(false);
+    setProgress(0);
+    addLog("Campaign sequence successfully completed.");
   };
 
+  // --- Render Lockscreen ---
+  if (!isAuthenticated) {
+    return (
+      <div className="min-h-screen bg-[#020617] text-slate-300 font-sans selection:bg-emerald-500/30 flex items-center justify-center p-4">
+        <div className="w-full max-w-sm bg-[#0f172a] rounded-[2rem] border border-slate-800/60 shadow-2xl p-8 relative overflow-hidden animate-in fade-in zoom-in duration-500">
+          <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-500"></div>
+          
+          <div className="flex flex-col items-center mb-8">
+            <div className="w-16 h-16 bg-emerald-500/10 rounded-2xl flex items-center justify-center text-emerald-500 mb-4 border border-emerald-500/20 shadow-inner">
+              <Lock size={32} />
+            </div>
+            <h1 className="text-xl font-bold text-white tracking-wide">Restricted Access</h1>
+            <p className="text-xs text-slate-400 mt-1 text-center">Please enter your master access key to continue.</p>
+          </div>
+
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div className="relative">
+              <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
+                <KeyRound size={18} className="text-slate-500" />
+              </div>
+              <input
+                type="password"
+                inputMode="numeric"
+                value={accessKey}
+                onChange={(e) => setAccessKey(e.target.value)}
+                placeholder="Enter Passcode"
+                className={`w-full bg-[#020617] border ${authError ? 'border-rose-500/50 focus:ring-rose-500/50' : 'border-slate-800/80 focus:border-emerald-500/50 focus:ring-emerald-500/50'} rounded-xl py-3.5 pl-11 pr-4 text-sm outline-none transition-all placeholder:text-slate-600 font-mono tracking-widest text-center text-white`}
+                autoFocus
+              />
+            </div>
+            
+            {authError && (
+              <p className="text-rose-400 text-[10px] text-center font-semibold uppercase tracking-wider animate-in slide-in-from-top-1">
+                Invalid Access Key
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={!accessKey}
+              className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 rounded-xl text-sm font-bold transition-all shadow-[0_0_15px_rgba(16,185,129,0.15)] flex items-center justify-center gap-2"
+            >
+              Unlock Dashboard
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // --- Render Main Dashboard ---
   return (
-    <div className="min-h-screen bg-[#0f172a] text-slate-200 font-mono selection:bg-emerald-500/30">
-      <header className="border-b border-slate-800 bg-[#1e293b]/50 backdrop-blur-md sticky top-0 z-40 p-4">
-        <div className="max-w-7xl mx-auto flex justify-between items-center">
-          <div className="flex items-center gap-4">
-            <div className="p-2 bg-emerald-500 rounded-lg text-white shadow-[0_0_15px_rgba(16,185,129,0.4)]">
+    <div className="min-h-screen bg-[#020617] text-slate-300 font-sans selection:bg-emerald-500/30">
+      {/* Mobile-Optimized Header */}
+      <header className="border-b border-slate-800/60 bg-[#0f172a]/80 backdrop-blur-xl sticky top-0 z-40 p-4 shadow-sm">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row justify-between items-center gap-4">
+          <div className="flex items-center gap-3 w-full sm:w-auto">
+            <div className="p-2 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-emerald-400 shrink-0">
               <Layers size={20} />
             </div>
-            <div>
-              <h1 className="text-sm font-black tracking-widest text-white uppercase">WA-NODE-MANAGER v3.3 (LIVE)</h1>
-              <div className="flex items-center gap-2 mt-1">
-                <div className={`w-2 h-2 rounded-full ${status === 'CONNECTED' ? 'bg-green-500 animate-pulse' : (status === 'PAIRING' ? 'bg-yellow-500 animate-pulse' : 'bg-red-500')}`}></div>
-                <span className="text-[10px] font-bold opacity-60 tracking-tighter uppercase">{status}</span>
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-base font-bold text-white tracking-wide truncate">WhatsApp Message Sender</h1>
+              <div className="flex items-center gap-2 mt-0.5">
+                <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${status === 'CONNECTED' ? 'bg-emerald-500 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.8)]' : (status === 'PAIRING' ? 'bg-amber-500 animate-pulse' : 'bg-rose-500')}`}></div>
+                <span className="text-[10px] font-semibold text-slate-400 tracking-wider uppercase truncate">{status}</span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center w-full sm:w-auto">
             {status === 'CONNECTED' ? (
-              <button onClick={handleDisconnect} className="flex items-center gap-2 px-4 py-2 bg-red-500/10 text-red-400 border border-red-500/20 rounded-md hover:bg-red-500/20 text-xs font-bold transition-all">
-                <LogOut size={14}/> KILL PROCESS
+              <button onClick={handleDisconnect} className="w-full sm:w-auto flex justify-center items-center gap-2 px-4 py-2.5 bg-rose-500/10 text-rose-400 border border-rose-500/20 rounded-lg hover:bg-rose-500/20 text-xs font-semibold transition-all shadow-sm">
+                <LogOut size={14}/> Disconnect
               </button>
             ) : (
-              <button onClick={handleConnect} disabled={status === 'PAIRING'} className="flex items-center gap-2 px-6 py-2 bg-emerald-500 text-white rounded-md hover:bg-emerald-600 disabled:opacity-50 shadow-lg text-xs font-bold transition-all">
-                {status === 'PAIRING' ? <Loader2 size={14} className="animate-spin"/> : <QrCode size={14}/>} 
-                INITIALIZE LOGIN
+              <button onClick={handleConnect} disabled={status === 'PAIRING'} className="w-full sm:w-auto flex justify-center items-center gap-2 px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-lg disabled:opacity-50 shadow-[0_0_15px_rgba(16,185,129,0.2)] text-xs font-bold transition-all">
+                {status === 'PAIRING' ? <Loader2 size={16} className="animate-spin"/> : <QrCode size={16}/>} 
+                Link Account
               </button>
             )}
           </div>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 relative z-10">
-        <div className="lg:col-span-4 space-y-6">
-          <div className="bg-[#020617] rounded-xl border border-slate-800 overflow-hidden shadow-2xl">
-            <div className="bg-slate-800/50 p-3 flex items-center justify-between border-b border-slate-800">
+      <main className="max-w-7xl mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 relative z-10">
+        
+        {/* Left Column - Setup */}
+        <div className="lg:col-span-5 space-y-6">
+          
+          <div className="bg-[#0f172a] rounded-2xl border border-slate-800/60 p-4 md:p-5 shadow-lg">
+            <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
-                <Terminal size={14} className="text-emerald-400" />
-                <span className="text-[10px] font-bold text-slate-400">LOCAL SERVER LOGS</span>
+                <Database size={16} className="text-blue-400 shrink-0" />
+                <h2 className="text-sm font-semibold text-slate-100">Contact List</h2>
               </div>
-              <span className="text-[8px] text-slate-500">PORT: 3001</span>
-            </div>
-            <div className="h-48 overflow-y-auto p-4 text-[11px] leading-relaxed font-mono space-y-1">
-              {consoleOutput.map((log, i) => (
-                <div key={i} className="flex gap-3">
-                  <span className="text-slate-600">[{log.time}]</span>
-                  <span className={log.msg.includes('success') || log.msg.includes('CONNECTED') ? 'text-emerald-400' : (log.msg.includes('Error') || log.msg.includes('lost') ? 'text-red-400' : 'text-slate-300')}>
-                    {log.msg}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="bg-[#1e293b] rounded-xl border border-slate-800 p-5 shadow-xl">
-            <div className="flex items-center gap-2 mb-4">
-              <Database size={16} className="text-blue-400" />
-              <h2 className="text-xs font-black uppercase text-white tracking-widest">List of Numbers</h2>
+              <span className="text-[9px] sm:text-[10px] text-slate-500 uppercase tracking-wider font-medium bg-slate-800/50 px-2 py-1 rounded">10-Digit / CSV</span>
             </div>
             <textarea 
-              className="w-full h-32 bg-[#0f172a] border border-slate-700 rounded-lg p-3 text-xs focus:border-emerald-500 outline-none transition-all"
+              className="w-full h-32 md:h-36 bg-[#020617] border border-slate-800/80 rounded-xl p-3 text-xs sm:text-sm focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/50 outline-none transition-all placeholder:text-slate-600 font-mono"
               placeholder="Paste numbers here (one per line)&#10;919876543210&#10;447700900123"
               value={numbersInput}
               onChange={(e) => setNumbersInput(e.target.value)}
             />
             <button 
               onClick={importContacts}
-              className="w-full mt-3 py-3 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-2"
+              disabled={!numbersInput.trim()}
+              className="w-full mt-4 py-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-2 border border-slate-700/50 shadow-sm"
             >
-              <Plus size={14}/> STAGE DATA
+              <Plus size={16}/> Add to Queue
             </button>
           </div>
 
-          <div className="bg-[#1e293b] rounded-xl border border-slate-800 p-5 shadow-xl">
+          <div className="bg-[#0f172a] rounded-2xl border border-slate-800/60 p-4 md:p-5 shadow-lg">
             <div className="flex items-center gap-2 mb-4">
-              <MessageSquare size={16} className="text-purple-400" />
-              <h2 className="text-xs font-black uppercase text-white tracking-widest">Message Template</h2>
+              <MessageSquare size={16} className="text-purple-400 shrink-0" />
+              <h2 className="text-sm font-semibold text-slate-100">Message Template</h2>
             </div>
             <textarea 
-              className="w-full h-32 bg-[#0f172a] border border-slate-700 rounded-lg p-3 text-xs focus:border-purple-500 outline-none transition-all resize-none mb-3"
+              className="w-full h-32 md:h-36 bg-[#020617] border border-slate-800/80 rounded-xl p-3 text-xs sm:text-sm focus:border-purple-500/50 focus:ring-1 focus:ring-purple-500/50 outline-none transition-all resize-none placeholder:text-slate-600 leading-relaxed"
               value={message}
               onChange={(e) => setMessage(e.target.value)}
             />
-            <div className="flex gap-2 mb-4">
-              <span className="text-[9px] bg-slate-800 px-2 py-1 rounded text-slate-400">{' {name} '}</span>
-              <span className="text-[9px] bg-slate-800 px-2 py-1 rounded text-slate-400">{' {id} '}</span>
+            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-2">
+                <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-1 rounded-md font-mono border border-slate-700/50">{' {name} '}</span>
+                <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-1 rounded-md font-mono border border-slate-700/50">{' {id} '}</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-amber-500/80 text-[9px] sm:text-[10px] uppercase tracking-wider font-semibold">
+                <AlertTriangle size={12}/> Avoid Spam Words
+              </div>
             </div>
+          </div>
 
-            {/* Button Feature UI */}
-            <div className="pt-4 border-t border-slate-700/50">
-              <label className="flex items-center gap-2 cursor-pointer mb-3">
-                <input 
-                  type="checkbox" 
-                  checked={useButton}
-                  onChange={(e) => setUseButton(e.target.checked)}
-                  className="rounded bg-slate-800 border-slate-600 text-emerald-500 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
-                />
-                <span className="text-xs font-bold text-slate-300 uppercase tracking-widest flex items-center gap-1">
-                  <Link size={14} className={useButton ? "text-emerald-500" : "text-slate-500"}/> Attach Link Button
-                </span>
-              </label>
-              
-              {useButton && (
-                <div className="grid grid-cols-2 gap-3 animate-in fade-in slide-in-from-top-2 duration-200">
-                  <div>
-                    <span className="text-[9px] text-slate-500 uppercase tracking-widest mb-1 block">Button Text</span>
-                    <input 
-                      type="text" 
-                      value={buttonText}
-                      onChange={(e) => setButtonText(e.target.value)}
-                      className="w-full bg-[#0f172a] border border-slate-700 rounded-lg p-2 text-xs focus:border-emerald-500 outline-none transition-all"
-                      placeholder="e.g. Visit Website"
-                    />
-                  </div>
-                  <div>
-                    <span className="text-[9px] text-slate-500 uppercase tracking-widest mb-1 block">URL Link</span>
-                    <input 
-                      type="text" 
-                      value={buttonUrl}
-                      onChange={(e) => setButtonUrl(e.target.value)}
-                      className="w-full bg-[#0f172a] border border-slate-700 rounded-lg p-2 text-xs focus:border-emerald-500 outline-none transition-all"
-                      placeholder="https://"
-                    />
-                  </div>
+          <div className="bg-[#020617] rounded-2xl border border-slate-800/60 overflow-hidden shadow-lg relative hidden sm:block">
+            <div className="bg-slate-900/50 p-3 flex items-center justify-between border-b border-slate-800/60">
+              <div className="flex items-center gap-2">
+                <Terminal size={14} className="text-emerald-500" />
+                <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-widest">System Logs</span>
+              </div>
+              <div className="flex gap-1.5">
+                <div className="w-2 h-2 rounded-full bg-slate-700"></div>
+                <div className="w-2 h-2 rounded-full bg-slate-700"></div>
+                <div className="w-2 h-2 rounded-full bg-slate-700"></div>
+              </div>
+            </div>
+            <div className="h-32 md:h-40 overflow-y-auto p-4 text-[10px] md:text-[11px] leading-relaxed font-mono space-y-1.5">
+              {consoleOutput.map((log, i) => (
+                <div key={i} className="flex gap-2 md:gap-3 break-words">
+                  <span className="text-slate-600 shrink-0">[{log.time}]</span>
+                  <span className={log.msg.includes('success') || log.msg.includes('CONNECTED') ? 'text-emerald-400/90' : (log.msg.includes('Error') || log.msg.includes('lost') || log.msg.includes('Failed') ? 'text-rose-400/90' : 'text-slate-400')}>
+                    {log.msg}
+                  </span>
                 </div>
-              )}
+              ))}
             </div>
           </div>
         </div>
 
-        <div className="lg:col-span-8 space-y-6">
-          <div className="bg-[#1e293b] rounded-2xl border border-slate-800 shadow-2xl flex flex-col min-h-[600px] overflow-hidden">
-            <div className="p-6 border-b border-slate-800 flex justify-between items-center bg-slate-900/30">
+        {/* Right Column - Queue */}
+        <div className="lg:col-span-7 space-y-6">
+          <div className="bg-[#0f172a] rounded-3xl border border-slate-800/60 shadow-xl flex flex-col h-[500px] sm:h-full sm:min-h-[720px] overflow-hidden">
+            
+            <div className="p-4 md:p-6 border-b border-slate-800/60 flex flex-col sm:flex-row sm:justify-between sm:items-center bg-[#0f172a] gap-4">
               <div className="flex items-center gap-3">
-                <div className="p-2 bg-emerald-500/10 text-emerald-500 rounded-lg"><Users size={20}/></div>
+                <div className="p-2 md:p-2.5 bg-emerald-500/10 text-emerald-400 rounded-xl border border-emerald-500/20 shrink-0">
+                  <Users size={20}/>
+                </div>
                 <div>
-                  <h2 className="text-sm font-black text-white uppercase tracking-widest">Transmission Queue</h2>
-                  <p className="text-[10px] text-slate-500 font-bold mt-1">
-                    {queue.filter(q => q.status === 'pending').length} TASKS REMAINING
-                  </p>
+                  <h2 className="text-sm md:text-base font-bold text-slate-100">Transmission Queue</h2>
+                  <div className="flex items-center gap-2 mt-0.5 md:mt-1">
+                    <p className="text-[10px] md:text-[11px] text-slate-400 font-medium">
+                      {queue.filter(q => q.status === 'pending').length} remaining
+                    </p>
+                    {isProcessing && (
+                      <span className="flex items-center gap-1 text-[9px] md:text-[10px] bg-emerald-500/10 text-emerald-400 px-1.5 md:px-2 py-0.5 rounded-full border border-emerald-500/20">
+                        <ShieldCheck size={10}/> Safe Mode
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
               
-              <div className="flex gap-2">
-                {queue.length > 0 && (
-                  <button onClick={() => setQueue([])} disabled={isProcessing} className="p-2 text-slate-500 hover:text-red-400 disabled:opacity-30 transition-colors">
-                    <Trash2 size={18}/>
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
+                <div className="flex-1 sm:flex-none flex items-center gap-2 bg-[#020617] border border-slate-800 rounded-xl px-3 py-2 md:py-1.5">
+                  <Timer size={14} className="text-emerald-500 shrink-0" />
+                  <select 
+                    value={delayInterval} 
+                    onChange={(e) => setDelayInterval(Number(e.target.value))}
+                    disabled={isProcessing}
+                    className="bg-transparent text-xs text-slate-300 font-semibold focus:outline-none cursor-pointer disabled:opacity-50 appearance-none w-full"
+                    style={{ WebkitAppearance: 'none', MozAppearance: 'none' }}
+                  >
+                    <option value={20} className="bg-slate-900">20s Gap</option>
+                    <option value={30} className="bg-slate-900">30s Gap</option>
+                    <option value={45} className="bg-slate-900">45s Gap</option>
+                    <option value={60} className="bg-slate-900">1m Gap</option>
+                    <option value={120} className="bg-slate-900">2m Gap</option>
+                    <option value={300} className="bg-slate-900">5m Gap</option>
+                    <option value={600} className="bg-slate-900">10m Gap</option>
+                  </select>
+                </div>
+
+                {queue.length > 0 && !isProcessing && (
+                  <button onClick={() => setQueue([])} className="p-2 md:p-2.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition-all border border-transparent hover:border-rose-500/20 shrink-0">
+                    <Trash2 size={16}/>
                   </button>
                 )}
+                
                 <button 
                   onClick={startBulkProcess}
                   disabled={isProcessing || status !== 'CONNECTED' || queue.filter(q => q.status === 'pending').length === 0}
-                  className="flex items-center gap-2 px-6 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-30 text-white rounded-lg text-xs font-black uppercase tracking-widest transition-all shadow-lg shadow-emerald-900/20"
+                  className="flex-1 sm:flex-none flex justify-center items-center gap-2 px-4 md:px-5 py-2 md:py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 rounded-xl text-xs md:text-sm font-bold transition-all shadow-[0_0_20px_rgba(16,185,129,0.15)]"
                 >
-                  {isProcessing ? <Loader2 size={14} className="animate-spin"/> : <Play size={14}/>}
-                  {isProcessing ? 'PROCESSING...' : 'RUN SEQUENCE'}
+                  {isProcessing ? <Loader2 size={16} className="animate-spin"/> : <Play size={16}/>}
+                  {isProcessing ? 'Running...' : 'Start'}
                 </button>
               </div>
             </div>
 
             {isProcessing && (
-              <div className="w-full h-1 bg-slate-800 overflow-hidden">
+              <div className="w-full h-1 bg-slate-800/50 overflow-hidden">
                 <div 
-                  className="h-full bg-emerald-500 transition-all duration-500" 
+                  className="h-full bg-emerald-500 transition-all duration-700 ease-in-out relative" 
                   style={{ width: `${progress}%` }}
-                ></div>
+                >
+                  <div className="absolute top-0 right-0 bottom-0 w-20 bg-gradient-to-r from-transparent to-white/30"></div>
+                </div>
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto p-6 space-y-3 bg-[#0f172a]/30">
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#020617]/50">
               {queue.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center text-slate-600 opacity-20 py-32">
-                  <Database size={64} className="mb-4" />
-                  <p className="font-black text-xs uppercase tracking-widest">Queue Empty</p>
+                <div className="h-full flex flex-col items-center justify-center text-slate-600 py-20 md:py-32">
+                  <Database size={40} className="mb-4 opacity-20" />
+                  <p className="font-medium text-sm">Your queue is empty</p>
+                  <p className="text-xs mt-1 text-slate-500">Add contacts to begin sending</p>
                 </div>
               ) : (
                 queue.map((item) => (
                   <div 
                     key={item.id} 
-                    className={`flex items-center justify-between p-4 rounded-xl border transition-all ${
+                    className={`flex items-center justify-between p-3 md:p-4 rounded-xl md:rounded-2xl border transition-all ${
                       item.status === 'sent' 
-                        ? 'bg-slate-800/20 border-transparent opacity-40' 
-                        : 'bg-[#1e293b] border-slate-800 shadow-lg'
+                        ? 'bg-[#0f172a]/40 border-slate-800/40 opacity-50' 
+                        : 'bg-[#0f172a] border-slate-700/50 hover:border-emerald-500/30 hover:shadow-lg hover:shadow-emerald-500/5'
                     }`}
                   >
-                    <div className="flex items-center gap-4">
-                      <div className={`w-10 h-10 rounded-lg flex items-center justify-center font-black ${item.status === 'sent' ? 'bg-slate-700 text-slate-500' : 'bg-emerald-500/10 text-emerald-500'}`}>
-                        {item.name[0]}
+                    <div className="flex items-center gap-3 md:gap-4 overflow-hidden">
+                      <div className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center font-bold text-xs md:text-sm shadow-inner ${item.status === 'sent' ? 'bg-slate-800/80 text-slate-500' : 'bg-slate-800 text-emerald-400 border border-slate-700'}`}>
+                        {item.name[0].toUpperCase()}
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-black text-white uppercase">{item.name}</span>
-                          <span className="text-[10px] text-slate-500 font-mono">#{item.varId}</span>
+                          <span className="text-xs md:text-sm font-semibold text-slate-200 truncate">{item.name}</span>
+                          {item.varId && <span className="hidden sm:inline-block text-[10px] text-slate-500 font-mono bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800 truncate">#{item.varId}</span>}
                         </div>
-                        <p className="text-[10px] font-mono text-slate-500 mt-0.5">+{item.number}</p>
+                        <p className="text-[11px] md:text-xs font-mono text-slate-400 mt-0.5 md:mt-1">+{item.number}</p>
                       </div>
                     </div>
                     
-                    <div className="flex items-center gap-4">
+                    <div className="flex items-center shrink-0 ml-2">
                       {item.status === 'pending' ? (
-                        <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest border border-slate-700 px-2 py-1 rounded">Staged</span>
+                        <span className="text-[9px] md:text-[10px] font-semibold text-slate-500 uppercase tracking-wider border border-slate-700/50 bg-slate-800/50 px-2 py-1 md:px-2.5 rounded-lg">Pending</span>
                       ) : (
-                        <div className="flex items-center gap-1 text-emerald-400 text-[9px] font-black uppercase tracking-widest bg-emerald-500/5 px-2 py-1 rounded">
-                          <CheckCircle2 size={12}/> Dispatched
+                        <div className="flex items-center gap-1.5 text-emerald-400 text-[9px] md:text-[10px] font-bold uppercase tracking-wider bg-emerald-500/10 border border-emerald-500/20 px-2 py-1 md:px-2.5 rounded-lg">
+                          <CheckCircle2 size={12} className="hidden sm:block"/> 
+                          <span>Sent</span>
                         </div>
                       )}
                     </div>
@@ -414,48 +470,52 @@ const App = () => {
                 ))
               )}
             </div>
-
-            <div className="p-6 border-t border-slate-800 bg-[#020617] text-[10px] text-slate-500 font-bold flex justify-between items-center">
-              <div className="flex items-center gap-2">
+            
+            <div className="p-4 border-t border-slate-800/60 bg-[#0f172a] flex justify-between items-center hidden sm:flex">
+              <div className="flex items-center gap-2 text-slate-500 text-[10px] font-semibold uppercase tracking-wider">
                 <ShieldCheck size={14} className="text-emerald-500" />
-                <span>ENVIRONMENT: ACTIVE NODE.JS CONNECTION</span>
+                Randomized interval variance (±30%) applied automatically
               </div>
-              <span className="opacity-40">AUTOMATION: ENABLED</span>
             </div>
           </div>
         </div>
       </main>
 
       {status === 'PAIRING' && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-xl">
-          <div className="bg-[#1e293b] rounded-[32px] border border-slate-700 shadow-2xl max-w-sm w-full p-10 text-center animate-in zoom-in duration-300">
-             <div className="w-16 h-16 bg-emerald-500/10 text-emerald-500 rounded-2xl flex items-center justify-center mx-auto mb-6">
-                <Smartphone size={32} />
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-300"></div>
+          <div className="bg-[#0f172a] rounded-[2rem] border border-slate-700/60 shadow-2xl max-w-sm w-full p-6 md:p-8 text-center animate-in zoom-in slide-in-from-bottom-8 duration-400 relative z-10">
+             <div className="w-14 h-14 md:w-16 md:h-16 bg-emerald-500/10 text-emerald-400 rounded-2xl flex items-center justify-center mx-auto mb-4 md:mb-5 border border-emerald-500/20">
+                <Smartphone size={28} />
              </div>
-             <h2 className="text-xl font-black text-white mb-2 uppercase tracking-tighter">Pair Device</h2>
-             <p className="text-[11px] text-slate-500 font-bold mb-8 uppercase tracking-widest">Scan with WhatsApp Linked Devices</p>
+             <h2 className="text-lg md:text-xl font-bold text-white mb-2 tracking-tight">Pair WhatsApp</h2>
+             <p className="text-[11px] md:text-xs text-slate-400 font-medium mb-6 md:mb-8 leading-relaxed">Open WhatsApp on your phone, navigate to Linked Devices, and scan this code.</p>
              
-             <div className="bg-white p-2 rounded-2xl inline-block shadow-2xl relative min-w-[200px] min-h-[200px] flex items-center justify-center">
+             <div className="bg-white p-3 rounded-2xl inline-block shadow-2xl relative min-w-[200px] min-h-[200px] flex items-center justify-center border-4 border-slate-800">
                 {qrData ? (
                    <>
                     <img src={qrData} alt="WhatsApp QR Code" className="w-48 h-48 object-contain relative z-10" />
-                    <div className="absolute top-0 left-0 w-full h-1 bg-emerald-500 animate-scan z-20" style={{ animation: 'scan 2s linear infinite' }}></div>
+                    <div className="absolute top-0 left-0 w-full h-1 bg-emerald-500 animate-scan z-20 shadow-[0_0_10px_rgba(16,185,129,0.8)]" style={{ animation: 'scan 2.5s ease-in-out infinite alternate' }}></div>
                    </>
                 ) : (
-                   <div className="flex flex-col items-center justify-center py-10 px-8">
+                   <div className="flex flex-col items-center justify-center py-12 px-8">
                       <Loader2 size={32} className="text-emerald-500 animate-spin mb-4" />
-                      <span className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">Awaiting Node Engine...</span>
+                      <span className="text-[10px] text-slate-500 font-semibold uppercase tracking-widest">Generating QR...</span>
                    </div>
                 )}
              </div>
              
-             <div className="mt-8 text-[10px] text-slate-500 leading-relaxed font-bold uppercase tracking-widest">
-                Local Socket Active
-             </div>
+             <button 
+              onClick={() => setStatus('DISCONNECTED')}
+              className="mt-6 md:mt-8 text-[11px] md:text-xs text-slate-500 hover:text-slate-300 font-medium transition-colors"
+             >
+               Cancel Connection
+             </button>
+
              <style>{`
                 @keyframes scan {
-                  0% { top: 0; }
-                  100% { top: 100%; }
+                  0% { top: 5%; }
+                  100% { top: 95%; }
                 }
              `}</style>
           </div>
