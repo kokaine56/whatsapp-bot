@@ -44,7 +44,6 @@ const App = () => {
   };
 
   // 1. Live Server Polling
-  // Using relative path '/api/status' so it works locally via Vite proxy AND in production via Docker
   useEffect(() => {
     const checkServerStatus = async () => {
       try {
@@ -102,18 +101,15 @@ const App = () => {
       let number = '';
       let extraId = Math.floor(1000 + Math.random() * 9000).toString();
 
-      // Smart Parser: Handle both "Just Numbers" and "Name, Number, ID"
       if (trimmed.includes(',')) {
         const parts = trimmed.split(',').map(p => p.trim());
         name = parts[0] || 'Client';
         number = (parts[1] || '').replace(/\D/g, '');
         extraId = parts[2] || extraId;
       } else {
-        // Assume the entire line is just a number
         number = trimmed.replace(/\D/g, '');
       }
 
-      // Automatically append '91' for 10-digit Indian numbers
       if (number.length === 10) {
         number = '91' + number;
       }
@@ -140,11 +136,16 @@ const App = () => {
 
     const pending = queue.filter(i => i.status === 'pending');
     
-    // Prepare the exact messages for the backend, including button data if enabled
     const payload = pending.map(item => {
-      const personalized = message
+      let personalized = message
         .replace(/{name}/g, item.name)
         .replace(/{id}/g, item.varId);
+        
+      // GUARANTEED DELIVERY FIX: Since native interactive buttons are blocked by Meta for standard accounts,
+      // we append the "button" cleanly as a call-to-action link at the bottom of the text.
+      if (useButton && buttonText && buttonUrl) {
+        personalized += `\n\n🔗 *${buttonText}*\n${buttonUrl}`;
+      }
         
       return { 
         id: item.id, 
@@ -165,7 +166,6 @@ const App = () => {
       if (res.ok) {
         addLog("Node Engine accepted payload. Automated sending initiated.");
         
-        // Simulating the UI progress based on the Node delay (approx 4.5 sec per message)
         let completed = 0;
         const uiInterval = setInterval(() => {
           if (completed >= pending.length) {
@@ -184,14 +184,14 @@ const App = () => {
             number: currentItem.number,
             name: currentItem.name,
             timestamp: Date.now()
-          }, ...prev].slice(0, 100)); // keep last 100 logs
+          }, ...prev].slice(0, 100));
           
           addLog(`Confirmed dispatch to ${currentItem.number}`);
           
           completed++;
           setProgress((completed / pending.length) * 100);
           
-        }, 4500); // 4.5 seconds matches the random delay in Node backend
+        }, 4500);
 
       } else {
         addLog("Node Engine rejected payload.");
@@ -212,7 +212,7 @@ const App = () => {
               <Layers size={20} />
             </div>
             <div>
-              <h1 className="text-sm font-black tracking-widest text-white uppercase">WA-NODE-MANAGER v3.2 (LIVE)</h1>
+              <h1 className="text-sm font-black tracking-widest text-white uppercase">WA-NODE-MANAGER v3.3 (LIVE)</h1>
               <div className="flex items-center gap-2 mt-1">
                 <div className={`w-2 h-2 rounded-full ${status === 'CONNECTED' ? 'bg-green-500 animate-pulse' : (status === 'PAIRING' ? 'bg-yellow-500 animate-pulse' : 'bg-red-500')}`}></div>
                 <span className="text-[10px] font-bold opacity-60 tracking-tighter uppercase">{status}</span>
