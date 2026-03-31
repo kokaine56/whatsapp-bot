@@ -40,7 +40,7 @@ const client = new Client({
 client.on('qr', async (qr) => {
     currentStatus = 'PAIRING';
     qrCodeData = await qrcode.toDataURL(qr);
-    console.log('[NODE] Login screen rendered. Waiting for QR scan or Phone Pairing...');
+    console.log('[NODE] QR Code generated. Waiting for scan...');
 });
 
 client.on('ready', () => {
@@ -68,68 +68,6 @@ app.get('/api/campaign', (req, res) => {
     res.json(campaignState);
 });
 
-// Advanced Phone Number Pairing
-app.post('/api/pair-phone', async (req, res) => {
-    if (currentStatus === 'CONNECTED') {
-        return res.status(400).json({ error: 'Already connected.' });
-    }
-
-    const { phoneNumber } = req.body;
-    if (!phoneNumber) {
-        return res.status(400).json({ error: 'Phone number is required.' });
-    }
-
-    try {
-        // Clean the phone number
-        let cleanNumber = phoneNumber.replace(/\D/g, '');
-        
-        // Smart Formatting: Auto-append '91' for 10-digit Indian numbers
-        if (cleanNumber.length === 10) {
-            cleanNumber = '91' + cleanNumber;
-        }
-
-        console.log(`[NODE] Requesting pairing code for: ${cleanNumber}`);
-
-        // CRITICAL FIX: Ensure the hidden Puppeteer browser has fully painted the WhatsApp UI
-        // We wait for the QR code canvas to appear, meaning all internal JS functions are loaded.
-        if (client.pupPage) {
-            console.log('[NODE] Verifying WhatsApp DOM readiness...');
-            try {
-                await client.pupPage.waitForSelector('canvas[aria-label="Scan me!"]', { timeout: 15000 });
-                console.log('[NODE] DOM verified. Safe to proceed with phone pairing.');
-                // Add a small buffer for internal event listeners to attach
-                await new Promise(resolve => setTimeout(resolve, 2000));
-            } catch (e) {
-                console.log('[NODE] QR Canvas not found, but proceeding with retry loop...');
-            }
-        }
-        
-        let code;
-        let retries = 5; 
-        
-        for (let i = 0; i < retries; i++) {
-            try {
-                console.log(`[NODE] Attempt ${i + 1} to extract pairing code...`);
-                code = await client.requestPairingCode(cleanNumber);
-                if (code) break; 
-            } catch (e) {
-                console.log(`[NODE] Attempt ${i + 1} failed: ${e.message}. Retrying...`);
-                if (i === retries - 1) throw e; // Throw error on final failure
-                await new Promise(resolve => setTimeout(resolve, 4000)); // Wait 4s before retry
-            }
-        }
-
-        console.log(`[NODE] Pairing code generated successfully: ${code}`);
-        res.json({ code: code });
-
-    } catch (err) {
-        console.error('[NODE] Fatal pairing code error:', err.message || err);
-        res.status(500).json({ 
-            error: 'WhatsApp background process is busy. Please restart the node server and try again.' 
-        });
-    }
-});
-
 app.post('/api/send', async (req, res) => {
     if (currentStatus !== 'CONNECTED') {
         return res.status(400).json({ error: 'WhatsApp is not connected.' });
@@ -143,6 +81,7 @@ app.post('/api/send', async (req, res) => {
         return res.status(400).json({ error: 'Invalid queue data.' });
     }
 
+    // Initialize background campaign
     campaignState = {
         isRunning: true,
         queue: queue,
@@ -153,6 +92,7 @@ app.post('/api/send', async (req, res) => {
 
     res.json({ message: 'Campaign handed over to Background Server successfully.' });
 
+    // Execute background loop asynchronously
     (async () => {
         for (let i = 0; i < campaignState.queue.length; i++) {
             if (!campaignState.isRunning || currentStatus !== 'CONNECTED') {
@@ -174,6 +114,7 @@ app.post('/api/send', async (req, res) => {
                 campaignState.queue[i].status = 'failed';
             }
 
+            // Apply randomized human-like delay between messages (±30% variance)
             if (i < campaignState.queue.length - 1) {
                 const baseMs = campaignState.delayInterval * 1000;
                 const minMs = baseMs * 0.7;
