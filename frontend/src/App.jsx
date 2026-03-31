@@ -136,7 +136,7 @@ const App = () => {
     
     setIsRequestingCode(true);
     setPairingError('');
-    addLog(`Sending request... Please wait up to 20 seconds.`)
+    addLog(`Sending request... Waiting for DOM readiness (may take 15s).`)
     
     try {
       const res = await fetch('/api/pair-phone', {
