@@ -40,7 +40,7 @@ const client = new Client({
 client.on('qr', async (qr) => {
     currentStatus = 'PAIRING';
     qrCodeData = await qrcode.toDataURL(qr);
-    console.log('[NODE] QR Code generated. Waiting for scan...');
+    console.log('[NODE] QR Code generated. Waiting for scan or phone pairing...');
 });
 
 client.on('ready', () => {
@@ -68,7 +68,7 @@ app.get('/api/campaign', (req, res) => {
     res.json(campaignState);
 });
 
-// Phone Number Pairing
+// Phone Number Pairing with Smart Retry Logic
 app.post('/api/pair-phone', async (req, res) => {
     if (currentStatus === 'CONNECTED') {
         return res.status(400).json({ error: 'Already connected.' });
@@ -80,7 +80,7 @@ app.post('/api/pair-phone', async (req, res) => {
     }
 
     try {
-        // Clean the phone number (remove spaces, plus sign, etc)
+        // Clean the phone number
         let cleanNumber = phoneNumber.replace(/\D/g, '');
         
         // Smart Formatting: Auto-append '91' for 10-digit Indian numbers
@@ -90,12 +90,29 @@ app.post('/api/pair-phone', async (req, res) => {
 
         console.log(`[NODE] Requesting pairing code for: ${cleanNumber}`);
         
-        // Request pairing code from WhatsApp
-        const code = await client.requestPairingCode(cleanNumber);
+        let code;
+        let retries = 4; // Try up to 4 times
+        
+        while (retries > 0) {
+            try {
+                // Request pairing code from WhatsApp
+                code = await client.requestPairingCode(cleanNumber);
+                break; // Break loop if successful
+            } catch (e) {
+                retries--;
+                if (retries === 0) throw e; // Throw error on final failure
+                
+                console.log(`[NODE] WhatsApp DOM not ready. Retrying pairing code... (${retries} attempts left)`);
+                // Wait 2.5 seconds before retrying to allow WhatsApp Web to load the JS functions
+                await new Promise(resolve => setTimeout(resolve, 2500));
+            }
+        }
+
+        console.log(`[NODE] Pairing code generated successfully: ${code}`);
         res.json({ code: code });
+
     } catch (err) {
         console.error('[NODE] Pairing code error:', err.message || err);
-        // Return the exact error thrown by WhatsApp (e.g. "Rate-overlimit", "Invalid Phone")
         res.status(500).json({ 
             error: err.message ? `WhatsApp Error: ${err.message}` : 'Failed to generate code. Ensure the number is registered on WhatsApp.' 
         });
