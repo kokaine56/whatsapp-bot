@@ -10,7 +10,6 @@ app.use(express.json({ limit: '50mb' }));
 
 let currentStatus = 'DISCONNECTED';
 let qrCodeData = null;
-let isLoginPageReady = false; // CRITICAL FIX: Tracks true DOM readiness
 
 // Background Campaign State
 let campaignState = {
@@ -41,21 +40,18 @@ const client = new Client({
 client.on('qr', async (qr) => {
     currentStatus = 'PAIRING';
     qrCodeData = await qrcode.toDataURL(qr);
-    isLoginPageReady = true; // WhatsApp JS is officially loaded and attached to window
-    console.log('[NODE] Engine ready. DOM parsed. Waiting for QR scan or Phone Pairing...');
+    console.log('[NODE] Login screen rendered. Waiting for QR scan or Phone Pairing...');
 });
 
 client.on('ready', () => {
     currentStatus = 'CONNECTED';
     qrCodeData = null;
-    isLoginPageReady = false; 
     console.log('[NODE] WhatsApp Client is connected and ready!');
 });
 
 client.on('disconnected', (reason) => {
     currentStatus = 'DISCONNECTED';
     campaignState.isRunning = false; // Halt campaign on disconnect
-    isLoginPageReady = false;
     console.log('[NODE] Client disconnected:', reason);
 });
 
@@ -72,7 +68,7 @@ app.get('/api/campaign', (req, res) => {
     res.json(campaignState);
 });
 
-// Phone Number Pairing with Strict Synchronization
+// Advanced Phone Number Pairing
 app.post('/api/pair-phone', async (req, res) => {
     if (currentStatus === 'CONNECTED') {
         return res.status(400).json({ error: 'Already connected.' });
@@ -87,60 +83,49 @@ app.post('/api/pair-phone', async (req, res) => {
         // Clean the phone number
         let cleanNumber = phoneNumber.replace(/\D/g, '');
         
-        // Auto-append '91' for 10-digit Indian numbers
+        // Smart Formatting: Auto-append '91' for 10-digit Indian numbers
         if (cleanNumber.length === 10) {
             cleanNumber = '91' + cleanNumber;
         }
 
         console.log(`[NODE] Requesting pairing code for: ${cleanNumber}`);
-        
-        // CRITICAL FIX: Explicitly wait for the QR event to fire first.
-        // This guarantees `window.onCodeReceivedEvent` exists in the headless browser.
-        let waitLoops = 0;
-        while (!isLoginPageReady && waitLoops < 30) {
-            console.log('[NODE] Holding request... waiting for WhatsApp background DOM to stabilize.');
-            await new Promise(resolve => setTimeout(resolve, 1000));
-            waitLoops++;
-        }
 
-        if (!isLoginPageReady) {
-            return res.status(500).json({ error: 'WhatsApp failed to load the login page. Please restart your Node server.' });
+        // CRITICAL FIX: Ensure the hidden Puppeteer browser has fully painted the WhatsApp UI
+        // We wait for the QR code canvas to appear, meaning all internal JS functions are loaded.
+        if (client.pupPage) {
+            console.log('[NODE] Verifying WhatsApp DOM readiness...');
+            try {
+                await client.pupPage.waitForSelector('canvas[aria-label="Scan me!"]', { timeout: 15000 });
+                console.log('[NODE] DOM verified. Safe to proceed with phone pairing.');
+                // Add a small buffer for internal event listeners to attach
+                await new Promise(resolve => setTimeout(resolve, 2000));
+            } catch (e) {
+                console.log('[NODE] QR Canvas not found, but proceeding with retry loop...');
+            }
         }
-
-        // Buffer: Give WhatsApp an extra 3 seconds after QR loads to attach internal events
-        await new Promise(resolve => setTimeout(resolve, 3000));
         
         let code;
-        let retries = 4; 
-        let lastError = null;
+        let retries = 5; 
         
-        while (retries > 0) {
+        for (let i = 0; i < retries; i++) {
             try {
-                // Request pairing code from WhatsApp safely
+                console.log(`[NODE] Attempt ${i + 1} to extract pairing code...`);
                 code = await client.requestPairingCode(cleanNumber);
                 if (code) break; 
             } catch (e) {
-                lastError = e;
-                retries--;
-                
-                if (retries === 0) break;
-                
-                console.log(`[NODE] WhatsApp UI transition delay (Error: ${e.message}). Retrying... (${retries} attempts left)`);
-                await new Promise(resolve => setTimeout(resolve, 5000)); // 5 second cool-off
+                console.log(`[NODE] Attempt ${i + 1} failed: ${e.message}. Retrying...`);
+                if (i === retries - 1) throw e; // Throw error on final failure
+                await new Promise(resolve => setTimeout(resolve, 4000)); // Wait 4s before retry
             }
-        }
-
-        if (!code) {
-            throw lastError || new Error("Failed to extract code from WhatsApp interface.");
         }
 
         console.log(`[NODE] Pairing code generated successfully: ${code}`);
         res.json({ code: code });
 
     } catch (err) {
-        console.error('[NODE] Pairing code error:', err.message || err);
+        console.error('[NODE] Fatal pairing code error:', err.message || err);
         res.status(500).json({ 
-            error: err.message ? `WhatsApp Error: ${err.message}` : 'Failed to generate code. Ensure the number is correct.' 
+            error: 'WhatsApp background process is busy. Please restart the node server and try again.' 
         });
     }
 });
@@ -209,7 +194,6 @@ app.post('/api/logout', async (req, res) => {
     await client.logout();
     currentStatus = 'DISCONNECTED';
     campaignState.isRunning = false;
-    isLoginPageReady = false;
     client.initialize(); 
     res.json({ message: 'Logged out successfully.' });
 });
