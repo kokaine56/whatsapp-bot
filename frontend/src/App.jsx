@@ -108,6 +108,11 @@ const App = () => {
         number = trimmed.replace(/\D/g, '');
       }
 
+      // Automatically append '91' for 10-digit Indian numbers
+      if (number.length === 10) {
+        number = '91' + number;
+      }
+
       if (number && number.length >= 10) {
         newItems.push({
           id: Math.random().toString(36).substr(2, 9),
