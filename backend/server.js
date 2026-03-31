@@ -68,7 +68,7 @@ app.get('/api/campaign', (req, res) => {
     res.json(campaignState);
 });
 
-// NEW ENDPOINT: Phone Number Pairing
+// Phone Number Pairing
 app.post('/api/pair-phone', async (req, res) => {
     if (currentStatus === 'CONNECTED') {
         return res.status(400).json({ error: 'Already connected.' });
@@ -81,15 +81,24 @@ app.post('/api/pair-phone', async (req, res) => {
 
     try {
         // Clean the phone number (remove spaces, plus sign, etc)
-        const cleanNumber = phoneNumber.replace(/\D/g, '');
+        let cleanNumber = phoneNumber.replace(/\D/g, '');
+        
+        // Smart Formatting: Auto-append '91' for 10-digit Indian numbers
+        if (cleanNumber.length === 10) {
+            cleanNumber = '91' + cleanNumber;
+        }
+
         console.log(`[NODE] Requesting pairing code for: ${cleanNumber}`);
         
         // Request pairing code from WhatsApp
         const code = await client.requestPairingCode(cleanNumber);
         res.json({ code: code });
     } catch (err) {
-        console.error('[NODE] Pairing code error:', err);
-        res.status(500).json({ error: 'Failed to generate code. Ensure the country code is included (e.g., 919876543210).' });
+        console.error('[NODE] Pairing code error:', err.message || err);
+        // Return the exact error thrown by WhatsApp (e.g. "Rate-overlimit", "Invalid Phone")
+        res.status(500).json({ 
+            error: err.message ? `WhatsApp Error: ${err.message}` : 'Failed to generate code. Ensure the number is registered on WhatsApp.' 
+        });
     }
 });
 
