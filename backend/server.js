@@ -6,12 +6,20 @@ const path = require('path');
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '50mb' }));
 
 let currentStatus = 'DISCONNECTED';
 let qrCodeData = null;
 
-// Initialize WhatsApp Client with local session saving
+// Background Campaign State
+let campaignState = {
+    isRunning: false,
+    queue: [],
+    sentCount: 0,
+    totalCount: 0,
+    delayInterval: 30
+};
+
 const client = new Client({
     authStrategy: new LocalAuth(),
     puppeteer: { 
@@ -32,7 +40,7 @@ const client = new Client({
 client.on('qr', async (qr) => {
     currentStatus = 'PAIRING';
     qrCodeData = await qrcode.toDataURL(qr);
-    console.log('[NODE] QR Code generated. Waiting for React dashboard to scan...');
+    console.log('[NODE] QR Code generated. Waiting for scan...');
 });
 
 client.on('ready', () => {
@@ -43,6 +51,7 @@ client.on('ready', () => {
 
 client.on('disconnected', (reason) => {
     currentStatus = 'DISCONNECTED';
+    campaignState.isRunning = false; // Halt campaign on disconnect
     console.log('[NODE] Client disconnected:', reason);
 });
 
@@ -55,47 +64,85 @@ app.get('/api/status', (req, res) => {
     res.json({ status: currentStatus, qr: qrCodeData });
 });
 
+app.get('/api/campaign', (req, res) => {
+    res.json(campaignState);
+});
+
 app.post('/api/send', async (req, res) => {
     if (currentStatus !== 'CONNECTED') {
         return res.status(400).json({ error: 'WhatsApp is not connected.' });
     }
+    if (campaignState.isRunning) {
+        return res.status(400).json({ error: 'A campaign is already running in the background.' });
+    }
     
-    const { queue } = req.body;
+    const { queue, delayInterval } = req.body;
     if (!queue || !Array.isArray(queue)) {
         return res.status(400).json({ error: 'Invalid queue data.' });
     }
 
-    res.json({ message: 'Bulk transmission started.' });
+    // Initialize background campaign
+    campaignState = {
+        isRunning: true,
+        queue: queue,
+        sentCount: 0,
+        totalCount: queue.length,
+        delayInterval: delayInterval || 30
+    };
 
-    for (const item of queue) {
-        try {
-            const chatId = `${item.number}@c.us`;
-            await client.sendMessage(chatId, item.message);
-            console.log(`[NODE] Successfully sent to ${item.number}`);
+    res.json({ message: 'Campaign handed over to Background Server successfully.' });
+
+    // Execute background loop asynchronously (doesn't block the response)
+    (async () => {
+        for (let i = 0; i < campaignState.queue.length; i++) {
+            if (!campaignState.isRunning || currentStatus !== 'CONNECTED') {
+                console.log('[NODE] Campaign halted.');
+                break;
+            }
+
+            const item = campaignState.queue[i];
             
-            // Wait 3 to 5 seconds between messages
-            await new Promise(resolve => setTimeout(resolve, 3500 + Math.random() * 2000));
-        } catch (err) {
-            console.error(`[NODE] Failed to send to ${item.number}`, err);
+            try {
+                const chatId = `${item.number}@c.us`;
+                await client.sendMessage(chatId, item.message);
+                console.log(`[NODE] Successfully sent to ${item.number}`);
+                
+                campaignState.queue[i].status = 'sent';
+                campaignState.sentCount++;
+            } catch (err) {
+                console.error(`[NODE] Failed to send to ${item.number}`, err);
+                campaignState.queue[i].status = 'failed';
+            }
+
+            // Apply randomized human-like delay between messages (±30% variance)
+            if (i < campaignState.queue.length - 1) {
+                const baseMs = campaignState.delayInterval * 1000;
+                const minMs = baseMs * 0.7;
+                const maxMs = baseMs * 1.3;
+                const randomizedDelay = Math.floor(Math.random() * (maxMs - minMs + 1) + minMs);
+                
+                console.log(`[NODE] Resting for ${randomizedDelay}ms...`);
+                await new Promise(resolve => setTimeout(resolve, randomizedDelay));
+            }
         }
-    }
-    console.log('[NODE] Bulk transmission sequence finished.');
+        
+        console.log('[NODE] Background campaign sequence finished.');
+        campaignState.isRunning = false;
+    })();
 });
 
 app.post('/api/logout', async (req, res) => {
     await client.logout();
     currentStatus = 'DISCONNECTED';
+    campaignState.isRunning = false;
     client.initialize(); 
     res.json({ message: 'Logged out successfully.' });
 });
 
 // ==========================================
-// STATIC FRONTEND SERVING (For Docker/Railway)
+// STATIC FRONTEND SERVING
 // ==========================================
-// Serve the static files from the React app (built into the 'public' folder)
 app.use(express.static(path.join(__dirname, 'public')));
-
-// Catch-all route to serve the React index.html for any other requests
 app.get('*', (req, res) => {
     res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
