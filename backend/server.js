@@ -10,6 +10,7 @@ app.use(express.json({ limit: '50mb' }));
 
 let currentStatus = 'DISCONNECTED';
 let qrCodeData = null;
+let isLoginPageReady = false; // CRITICAL FIX: Tracks true DOM readiness
 
 // Background Campaign State
 let campaignState = {
@@ -40,18 +41,21 @@ const client = new Client({
 client.on('qr', async (qr) => {
     currentStatus = 'PAIRING';
     qrCodeData = await qrcode.toDataURL(qr);
-    console.log('[NODE] Engine ready. Waiting for QR scan or Phone Pairing...');
+    isLoginPageReady = true; // WhatsApp JS is officially loaded and attached to window
+    console.log('[NODE] Engine ready. DOM parsed. Waiting for QR scan or Phone Pairing...');
 });
 
 client.on('ready', () => {
     currentStatus = 'CONNECTED';
     qrCodeData = null;
+    isLoginPageReady = false; 
     console.log('[NODE] WhatsApp Client is connected and ready!');
 });
 
 client.on('disconnected', (reason) => {
     currentStatus = 'DISCONNECTED';
     campaignState.isRunning = false; // Halt campaign on disconnect
+    isLoginPageReady = false;
     console.log('[NODE] Client disconnected:', reason);
 });
 
@@ -68,7 +72,7 @@ app.get('/api/campaign', (req, res) => {
     res.json(campaignState);
 });
 
-// Phone Number Pairing with Advanced Retry & Loading Logic
+// Phone Number Pairing with Strict Synchronization
 app.post('/api/pair-phone', async (req, res) => {
     if (currentStatus === 'CONNECTED') {
         return res.status(400).json({ error: 'Already connected.' });
@@ -83,40 +87,51 @@ app.post('/api/pair-phone', async (req, res) => {
         // Clean the phone number
         let cleanNumber = phoneNumber.replace(/\D/g, '');
         
-        // Smart Formatting: Auto-append '91' for 10-digit Indian numbers
+        // Auto-append '91' for 10-digit Indian numbers
         if (cleanNumber.length === 10) {
             cleanNumber = '91' + cleanNumber;
         }
 
         console.log(`[NODE] Requesting pairing code for: ${cleanNumber}`);
         
-        // CRITICAL FIX: Initial delay to ensure the hidden browser has fully loaded WhatsApp Web's DOM
-        console.log(`[NODE] Waiting for WhatsApp DOM to stabilize...`);
-        await new Promise(resolve => setTimeout(resolve, 4000));
+        // CRITICAL FIX: Explicitly wait for the QR event to fire first.
+        // This guarantees `window.onCodeReceivedEvent` exists in the headless browser.
+        let waitLoops = 0;
+        while (!isLoginPageReady && waitLoops < 30) {
+            console.log('[NODE] Holding request... waiting for WhatsApp background DOM to stabilize.');
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            waitLoops++;
+        }
+
+        if (!isLoginPageReady) {
+            return res.status(500).json({ error: 'WhatsApp failed to load the login page. Please restart your Node server.' });
+        }
+
+        // Buffer: Give WhatsApp an extra 3 seconds after QR loads to attach internal events
+        await new Promise(resolve => setTimeout(resolve, 3000));
         
         let code;
-        let retries = 5; // Try up to 5 times
+        let retries = 4; 
         let lastError = null;
         
         while (retries > 0) {
             try {
-                // Request pairing code from WhatsApp
+                // Request pairing code from WhatsApp safely
                 code = await client.requestPairingCode(cleanNumber);
-                if (code) break; // Break loop if successful
+                if (code) break; 
             } catch (e) {
                 lastError = e;
                 retries--;
                 
                 if (retries === 0) break;
                 
-                console.log(`[NODE] WhatsApp DOM not ready (Error: ${e.message}). Retrying... (${retries} attempts left)`);
-                // Wait 4 seconds between retries to allow the JS modules to load
-                await new Promise(resolve => setTimeout(resolve, 4000));
+                console.log(`[NODE] WhatsApp UI transition delay (Error: ${e.message}). Retrying... (${retries} attempts left)`);
+                await new Promise(resolve => setTimeout(resolve, 5000)); // 5 second cool-off
             }
         }
 
         if (!code) {
-            throw lastError || new Error("Timed out waiting for WhatsApp Web to initialize.");
+            throw lastError || new Error("Failed to extract code from WhatsApp interface.");
         }
 
         console.log(`[NODE] Pairing code generated successfully: ${code}`);
@@ -124,14 +139,9 @@ app.post('/api/pair-phone', async (req, res) => {
 
     } catch (err) {
         console.error('[NODE] Pairing code error:', err.message || err);
-        
-        // Translate cryptic minified errors into readable ones
-        let errorMessage = err.message || 'Failed to generate code.';
-        if (errorMessage === 't' || errorMessage.includes('onCodeReceivedEvent')) {
-            errorMessage = 'WhatsApp background process is still booting up. Please wait 10 seconds and click Get Code again.';
-        }
-        
-        res.status(500).json({ error: errorMessage });
+        res.status(500).json({ 
+            error: err.message ? `WhatsApp Error: ${err.message}` : 'Failed to generate code. Ensure the number is correct.' 
+        });
     }
 });
 
@@ -148,7 +158,6 @@ app.post('/api/send', async (req, res) => {
         return res.status(400).json({ error: 'Invalid queue data.' });
     }
 
-    // Initialize background campaign
     campaignState = {
         isRunning: true,
         queue: queue,
@@ -159,7 +168,6 @@ app.post('/api/send', async (req, res) => {
 
     res.json({ message: 'Campaign handed over to Background Server successfully.' });
 
-    // Execute background loop asynchronously
     (async () => {
         for (let i = 0; i < campaignState.queue.length; i++) {
             if (!campaignState.isRunning || currentStatus !== 'CONNECTED') {
@@ -181,7 +189,6 @@ app.post('/api/send', async (req, res) => {
                 campaignState.queue[i].status = 'failed';
             }
 
-            // Apply randomized human-like delay between messages (±30% variance)
             if (i < campaignState.queue.length - 1) {
                 const baseMs = campaignState.delayInterval * 1000;
                 const minMs = baseMs * 0.7;
@@ -202,6 +209,7 @@ app.post('/api/logout', async (req, res) => {
     await client.logout();
     currentStatus = 'DISCONNECTED';
     campaignState.isRunning = false;
+    isLoginPageReady = false;
     client.initialize(); 
     res.json({ message: 'Logged out successfully.' });
 });
