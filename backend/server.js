@@ -68,6 +68,31 @@ app.get('/api/campaign', (req, res) => {
     res.json(campaignState);
 });
 
+// NEW ENDPOINT: Phone Number Pairing
+app.post('/api/pair-phone', async (req, res) => {
+    if (currentStatus === 'CONNECTED') {
+        return res.status(400).json({ error: 'Already connected.' });
+    }
+
+    const { phoneNumber } = req.body;
+    if (!phoneNumber) {
+        return res.status(400).json({ error: 'Phone number is required.' });
+    }
+
+    try {
+        // Clean the phone number (remove spaces, plus sign, etc)
+        const cleanNumber = phoneNumber.replace(/\D/g, '');
+        console.log(`[NODE] Requesting pairing code for: ${cleanNumber}`);
+        
+        // Request pairing code from WhatsApp
+        const code = await client.requestPairingCode(cleanNumber);
+        res.json({ code: code });
+    } catch (err) {
+        console.error('[NODE] Pairing code error:', err);
+        res.status(500).json({ error: 'Failed to generate code. Ensure the country code is included (e.g., 919876543210).' });
+    }
+});
+
 app.post('/api/send', async (req, res) => {
     if (currentStatus !== 'CONNECTED') {
         return res.status(400).json({ error: 'WhatsApp is not connected.' });
@@ -92,7 +117,7 @@ app.post('/api/send', async (req, res) => {
 
     res.json({ message: 'Campaign handed over to Background Server successfully.' });
 
-    // Execute background loop asynchronously (doesn't block the response)
+    // Execute background loop asynchronously
     (async () => {
         for (let i = 0; i < campaignState.queue.length; i++) {
             if (!campaignState.isRunning || currentStatus !== 'CONNECTED') {
