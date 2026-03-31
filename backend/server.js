@@ -11,6 +11,9 @@ app.use(express.json({ limit: '50mb' }));
 let currentStatus = 'DISCONNECTED';
 let qrCodeData = null;
 
+// The Global Memory Registry to prevent duplicate sends
+let sentRegistry = new Set();
+
 // Background Campaign State
 let campaignState = {
     isRunning: false,
@@ -40,7 +43,7 @@ const client = new Client({
 client.on('qr', async (qr) => {
     currentStatus = 'PAIRING';
     qrCodeData = await qrcode.toDataURL(qr);
-    console.log('[NODE] QR Code generated. Waiting for scan...');
+    console.log('[NODE] Engine ready. Waiting for QR scan...');
 });
 
 client.on('ready', () => {
@@ -51,7 +54,7 @@ client.on('ready', () => {
 
 client.on('disconnected', (reason) => {
     currentStatus = 'DISCONNECTED';
-    campaignState.isRunning = false; // Halt campaign on disconnect
+    campaignState.isRunning = false; 
     console.log('[NODE] Client disconnected:', reason);
 });
 
@@ -65,7 +68,25 @@ app.get('/api/status', (req, res) => {
 });
 
 app.get('/api/campaign', (req, res) => {
-    res.json(campaignState);
+    // Send campaign state along with the memory count
+    res.json({ ...campaignState, memoryCount: sentRegistry.size });
+});
+
+// Abort ongoing campaign
+app.post('/api/abort', (req, res) => {
+    if (campaignState.isRunning) {
+        campaignState.isRunning = false;
+        console.log('[NODE] Received abort signal. Campaign stopped.');
+        return res.json({ message: 'Campaign aborted successfully.' });
+    }
+    res.json({ message: 'No campaign is currently running.' });
+});
+
+// Clear the sent history memory
+app.post('/api/reset-memory', (req, res) => {
+    sentRegistry.clear();
+    console.log('[NODE] Sent history memory has been wiped.');
+    res.json({ message: 'Memory cleared.' });
 });
 
 app.post('/api/send', async (req, res) => {
@@ -81,7 +102,6 @@ app.post('/api/send', async (req, res) => {
         return res.status(400).json({ error: 'Invalid queue data.' });
     }
 
-    // Initialize background campaign
     campaignState = {
         isRunning: true,
         queue: queue,
@@ -92,15 +112,23 @@ app.post('/api/send', async (req, res) => {
 
     res.json({ message: 'Campaign handed over to Background Server successfully.' });
 
-    // Execute background loop asynchronously
     (async () => {
         for (let i = 0; i < campaignState.queue.length; i++) {
+            // Check if process was aborted
             if (!campaignState.isRunning || currentStatus !== 'CONNECTED') {
                 console.log('[NODE] Campaign halted.');
                 break;
             }
 
             const item = campaignState.queue[i];
+
+            // AUTO-SKIP LOGIC: Prevent duplicates
+            if (sentRegistry.has(item.number)) {
+                console.log(`[NODE] Skipping ${item.number} - Already in Sent History.`);
+                campaignState.queue[i].status = 'skipped';
+                campaignState.sentCount++;
+                continue; // Skip the delay and move instantly to the next number
+            }
             
             try {
                 const chatId = `${item.number}@c.us`;
@@ -109,6 +137,9 @@ app.post('/api/send', async (req, res) => {
                 
                 campaignState.queue[i].status = 'sent';
                 campaignState.sentCount++;
+                
+                // Add to registry after successful send
+                sentRegistry.add(item.number);
             } catch (err) {
                 console.error(`[NODE] Failed to send to ${item.number}`, err);
                 campaignState.queue[i].status = 'failed';
@@ -135,6 +166,7 @@ app.post('/api/logout', async (req, res) => {
     await client.logout();
     currentStatus = 'DISCONNECTED';
     campaignState.isRunning = false;
+    sentRegistry.clear(); // Wipe memory on logout
     client.initialize(); 
     res.json({ message: 'Logged out successfully.' });
 });
