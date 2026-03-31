@@ -17,8 +17,7 @@ import {
   AlertTriangle,
   Timer,
   Lock,
-  KeyRound,
-  Phone
+  KeyRound
 } from 'lucide-react';
 
 const App = () => {
@@ -34,13 +33,6 @@ const App = () => {
   const [status, setStatus] = useState('DISCONNECTED'); 
   const [qrData, setQrData] = useState(null);
   const [delayInterval, setDelayInterval] = useState(30);
-  
-  // --- Pairing State ---
-  const [pairingMethod, setPairingMethod] = useState('qr'); 
-  const [loginPhone, setLoginPhone] = useState('');
-  const [pairingCode, setPairingCode] = useState(null);
-  const [isRequestingCode, setIsRequestingCode] = useState(false);
-  const [pairingError, setPairingError] = useState('');
 
   const [consoleOutput, setConsoleOutput] = useState([
     { time: new Date().toLocaleTimeString(), msg: "UI Initialized. Waiting for Local Node Server..." }
@@ -77,8 +69,6 @@ const App = () => {
           setStatus(data.status);
           if (data.status === 'CONNECTED') {
             addLog("WhatsApp Session Authorized & Connected!");
-            setPairingCode(null);
-            setLoginPhone('');
           }
           if (data.status === 'PAIRING') addLog("Engine requires Authorization.");
         }
@@ -115,10 +105,7 @@ const App = () => {
 
   const handleConnect = () => {
     setStatus('PAIRING');
-    setPairingMethod('qr');
-    setPairingCode(null);
-    setPairingError('');
-    addLog("Requesting authentication from Node server...");
+    addLog("Requesting QR code from Node server...");
   };
 
   const handleDisconnect = async () => {
@@ -126,39 +113,7 @@ const App = () => {
       await fetch('/api/logout', { method: 'POST' });
     } catch(e) {}
     setStatus('DISCONNECTED');
-    setPairingCode(null);
     addLog("Kill signal sent. Session terminated.");
-  };
-
-  const requestPhonePairing = async (e) => {
-    e.preventDefault();
-    if (!loginPhone.trim()) return;
-    
-    setIsRequestingCode(true);
-    setPairingError('');
-    addLog(`Sending request... Waiting for DOM readiness (may take 15s).`)
-    
-    try {
-      const res = await fetch('/api/pair-phone', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phoneNumber: loginPhone })
-      });
-      const data = await res.json();
-      
-      if (res.ok) {
-        setPairingCode(data.code);
-        addLog(`Pairing code generated successfully.`);
-      } else {
-        setPairingError(data.error || 'Failed to get code.');
-        addLog(`Pairing Error: ${data.error}`);
-      }
-    } catch (err) {
-      setPairingError('Network error connecting to backend.');
-      addLog(`Network Error trying to reach backend.`);
-    } finally {
-      setIsRequestingCode(false);
-    }
   };
 
   const importContacts = () => {
@@ -519,88 +474,34 @@ const App = () => {
         </div>
       </main>
 
-      {/* Connection Modal (QR or Phone Number) */}
+      {/* Connection Modal */}
       {status === 'PAIRING' && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-300"></div>
           <div className="bg-[#0f172a] rounded-[2rem] border border-slate-700/60 shadow-2xl max-w-sm w-full p-6 md:p-8 text-center animate-in zoom-in slide-in-from-bottom-8 duration-400 relative z-10">
              
-             <div className="flex bg-slate-900 rounded-xl p-1 mb-6 border border-slate-800">
-               <button 
-                 onClick={() => { setPairingMethod('qr'); setPairingCode(null); }} 
-                 className={`flex-1 flex items-center justify-center gap-2 text-xs font-semibold py-2 rounded-lg transition-all ${pairingMethod === 'qr' ? 'bg-slate-800 text-emerald-400 shadow-sm' : 'text-slate-500 hover:text-slate-300'}`}
-               >
-                 <QrCode size={14} /> Scan QR
-               </button>
-               <button 
-                 onClick={() => setPairingMethod('phone')} 
-                 className={`flex-1 flex items-center justify-center gap-2 text-xs font-semibold py-2 rounded-lg transition-all ${pairingMethod === 'phone' ? 'bg-slate-800 text-emerald-400 shadow-sm' : 'text-slate-500 hover:text-slate-300'}`}
-               >
-                 <Phone size={14} /> Link via Phone
-               </button>
-             </div>
-
-             {pairingMethod === 'qr' ? (
-               <>
-                 <h2 className="text-lg md:text-xl font-bold text-white mb-2 tracking-tight">Pair WhatsApp</h2>
-                 <p className="text-[11px] md:text-xs text-slate-400 font-medium mb-6 leading-relaxed">Open WhatsApp, navigate to Linked Devices, and scan this code.</p>
-                 
-                 <div className="bg-white p-3 rounded-2xl inline-block shadow-2xl relative min-w-[200px] min-h-[200px] flex items-center justify-center border-4 border-slate-800">
-                    {qrData ? (
-                       <>
-                        <img src={qrData} alt="WhatsApp QR Code" className="w-48 h-48 object-contain relative z-10" />
-                        <div className="absolute top-0 left-0 w-full h-1 bg-emerald-500 animate-scan z-20 shadow-[0_0_10px_rgba(16,185,129,0.8)]" style={{ animation: 'scan 2.5s ease-in-out infinite alternate' }}></div>
-                       </>
-                    ) : (
-                       <div className="flex flex-col items-center justify-center py-12 px-8">
-                          <Loader2 size={32} className="text-emerald-500 animate-spin mb-4" />
-                          <span className="text-[10px] text-slate-500 font-semibold uppercase tracking-widest">Generating QR...</span>
-                       </div>
-                    )}
-                 </div>
-               </>
-             ) : (
-               <>
-                 <h2 className="text-lg md:text-xl font-bold text-white mb-2 tracking-tight">Pair with Code</h2>
-                 <p className="text-[11px] md:text-xs text-slate-400 font-medium mb-6 leading-relaxed">Go to Linked Devices on WhatsApp and select "Link with phone number".</p>
-                 
-                 {!pairingCode ? (
-                   <form onSubmit={requestPhonePairing} className="space-y-4">
-                     <div className="text-left">
-                       <input 
-                         type="text" 
-                         value={loginPhone}
-                         onChange={(e) => setLoginPhone(e.target.value)}
-                         placeholder="Phone No. (e.g. 9876543210)"
-                         className="w-full bg-[#020617] border border-slate-800/80 focus:border-emerald-500/50 rounded-xl p-3.5 text-sm outline-none transition-all placeholder:text-slate-600 text-center font-mono text-white"
-                       />
-                     </div>
-                     {pairingError && <p className="text-rose-400 text-[10px] font-semibold text-center">{pairingError}</p>}
-                     <button 
-                       type="submit"
-                       disabled={isRequestingCode || !loginPhone}
-                       className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-bold transition-all shadow-lg flex items-center justify-center gap-2"
-                     >
-                       {isRequestingCode ? <Loader2 size={16} className="animate-spin" /> : 'Get Pairing Code'}
-                     </button>
-                   </form>
-                 ) : (
-                   <div className="bg-[#020617] border border-slate-800 p-6 rounded-2xl">
-                     <p className="text-[10px] text-slate-500 uppercase tracking-widest font-bold mb-3">Your Unique Code</p>
-                     <h1 className="text-3xl font-mono font-bold text-emerald-400 tracking-[0.3em]">{pairingCode}</h1>
-                     <p className="text-[10px] text-slate-400 mt-4 leading-relaxed">Enter this exact 8-character code in your WhatsApp app to authorize the connection.</p>
+             <h2 className="text-lg md:text-xl font-bold text-white mb-2 tracking-tight">Pair WhatsApp</h2>
+             <p className="text-[11px] md:text-xs text-slate-400 font-medium mb-6 leading-relaxed">Open WhatsApp, navigate to Linked Devices, and scan this code.</p>
+             
+             <div className="bg-white p-3 rounded-2xl inline-block shadow-2xl relative min-w-[200px] min-h-[200px] flex items-center justify-center border-4 border-slate-800">
+                {qrData ? (
+                   <>
+                    <img src={qrData} alt="WhatsApp QR Code" className="w-48 h-48 object-contain relative z-10" />
+                    <div className="absolute top-0 left-0 w-full h-1 bg-emerald-500 animate-scan z-20 shadow-[0_0_10px_rgba(16,185,129,0.8)]" style={{ animation: 'scan 2.5s ease-in-out infinite alternate' }}></div>
+                   </>
+                ) : (
+                   <div className="flex flex-col items-center justify-center py-12 px-8">
+                      <Loader2 size={32} className="text-emerald-500 animate-spin mb-4" />
+                      <span className="text-[10px] text-slate-500 font-semibold uppercase tracking-widest">Generating QR...</span>
                    </div>
-                 )}
-               </>
-             )}
+                )}
+             </div>
              
              <button 
               onClick={() => {
                 setStatus('DISCONNECTED');
-                setPairingCode(null);
-                setLoginPhone('');
               }}
-              className="mt-6 md:mt-8 text-[11px] md:text-xs text-slate-500 hover:text-slate-300 font-medium transition-colors"
+              className="mt-6 md:mt-8 block w-full text-center text-[11px] md:text-xs text-slate-500 hover:text-slate-300 font-medium transition-colors"
              >
                Cancel Connection
              </button>
