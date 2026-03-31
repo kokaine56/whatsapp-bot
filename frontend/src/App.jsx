@@ -17,12 +17,17 @@ import {
   Pause,
   Database,
   Layers,
-  Loader2
+  Loader2,
+  Link
 } from 'lucide-react';
 
 const App = () => {
   const [numbersInput, setNumbersInput] = useState('');
   const [message, setMessage] = useState('Hello, this is a message for {id}!');
+  const [useButton, setUseButton] = useState(false);
+  const [buttonText, setButtonText] = useState('Visit Website');
+  const [buttonUrl, setButtonUrl] = useState('https://');
+  
   const [queue, setQueue] = useState([]);
   const [logs, setLogs] = useState([]);
   const [status, setStatus] = useState('DISCONNECTED'); // DISCONNECTED, PAIRING, CONNECTED
@@ -135,12 +140,19 @@ const App = () => {
 
     const pending = queue.filter(i => i.status === 'pending');
     
-    // Prepare the exact messages for the backend
+    // Prepare the exact messages for the backend, including button data if enabled
     const payload = pending.map(item => {
       const personalized = message
         .replace(/{name}/g, item.name)
         .replace(/{id}/g, item.varId);
-      return { id: item.id, number: item.number, name: item.name, message: personalized };
+        
+      return { 
+        id: item.id, 
+        number: item.number, 
+        name: item.name, 
+        message: personalized,
+        button: useButton && buttonText && buttonUrl ? { text: buttonText, url: buttonUrl } : null
+      };
     });
 
     try {
@@ -200,7 +212,7 @@ const App = () => {
               <Layers size={20} />
             </div>
             <div>
-              <h1 className="text-sm font-black tracking-widest text-white uppercase">WA-NODE-MANAGER v3.1 (LIVE)</h1>
+              <h1 className="text-sm font-black tracking-widest text-white uppercase">WA-NODE-MANAGER v3.2 (LIVE)</h1>
               <div className="flex items-center gap-2 mt-1">
                 <div className={`w-2 h-2 rounded-full ${status === 'CONNECTED' ? 'bg-green-500 animate-pulse' : (status === 'PAIRING' ? 'bg-yellow-500 animate-pulse' : 'bg-red-500')}`}></div>
                 <span className="text-[10px] font-bold opacity-60 tracking-tighter uppercase">{status}</span>
@@ -270,13 +282,53 @@ const App = () => {
               <h2 className="text-xs font-black uppercase text-white tracking-widest">Message Template</h2>
             </div>
             <textarea 
-              className="w-full h-32 bg-[#0f172a] border border-slate-700 rounded-lg p-3 text-xs focus:border-purple-500 outline-none transition-all resize-none"
+              className="w-full h-32 bg-[#0f172a] border border-slate-700 rounded-lg p-3 text-xs focus:border-purple-500 outline-none transition-all resize-none mb-3"
               value={message}
               onChange={(e) => setMessage(e.target.value)}
             />
-            <div className="mt-3 flex gap-2">
+            <div className="flex gap-2 mb-4">
               <span className="text-[9px] bg-slate-800 px-2 py-1 rounded text-slate-400">{' {name} '}</span>
               <span className="text-[9px] bg-slate-800 px-2 py-1 rounded text-slate-400">{' {id} '}</span>
+            </div>
+
+            {/* Button Feature UI */}
+            <div className="pt-4 border-t border-slate-700/50">
+              <label className="flex items-center gap-2 cursor-pointer mb-3">
+                <input 
+                  type="checkbox" 
+                  checked={useButton}
+                  onChange={(e) => setUseButton(e.target.checked)}
+                  className="rounded bg-slate-800 border-slate-600 text-emerald-500 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
+                />
+                <span className="text-xs font-bold text-slate-300 uppercase tracking-widest flex items-center gap-1">
+                  <Link size={14} className={useButton ? "text-emerald-500" : "text-slate-500"}/> Attach Link Button
+                </span>
+              </label>
+              
+              {useButton && (
+                <div className="grid grid-cols-2 gap-3 animate-in fade-in slide-in-from-top-2 duration-200">
+                  <div>
+                    <span className="text-[9px] text-slate-500 uppercase tracking-widest mb-1 block">Button Text</span>
+                    <input 
+                      type="text" 
+                      value={buttonText}
+                      onChange={(e) => setButtonText(e.target.value)}
+                      className="w-full bg-[#0f172a] border border-slate-700 rounded-lg p-2 text-xs focus:border-emerald-500 outline-none transition-all"
+                      placeholder="e.g. Visit Website"
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[9px] text-slate-500 uppercase tracking-widest mb-1 block">URL Link</span>
+                    <input 
+                      type="text" 
+                      value={buttonUrl}
+                      onChange={(e) => setButtonUrl(e.target.value)}
+                      className="w-full bg-[#0f172a] border border-slate-700 rounded-lg p-2 text-xs focus:border-emerald-500 outline-none transition-all"
+                      placeholder="https://"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
