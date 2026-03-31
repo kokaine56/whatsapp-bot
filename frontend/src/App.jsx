@@ -17,22 +17,24 @@ import {
   AlertTriangle,
   Timer,
   Lock,
-  KeyRound
+  KeyRound,
+  Ban,
+  RotateCcw,
+  FastForward
 } from 'lucide-react';
 
 const App = () => {
-  // --- Auth State ---
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [accessKey, setAccessKey] = useState('');
   const [authError, setAuthError] = useState(false);
 
-  // --- App State ---
   const [numbersInput, setNumbersInput] = useState('');
   const [message, setMessage] = useState('Hello {name}, your order #{id} is ready!');
   const [queue, setQueue] = useState([]);
   const [status, setStatus] = useState('DISCONNECTED'); 
   const [qrData, setQrData] = useState(null);
   const [delayInterval, setDelayInterval] = useState(30);
+  const [memoryCount, setMemoryCount] = useState(0);
 
   const [consoleOutput, setConsoleOutput] = useState([
     { time: new Date().toLocaleTimeString(), msg: "UI Initialized. Waiting for Local Node Server..." }
@@ -44,7 +46,6 @@ const App = () => {
     setConsoleOutput(prev => [{ time: new Date().toLocaleTimeString(), msg }, ...prev].slice(0, 50));
   };
 
-  // --- Auth Handler ---
   const handleLogin = (e) => {
     e.preventDefault();
     if (accessKey === '911612') {
@@ -76,6 +77,7 @@ const App = () => {
 
         const campRes = await fetch('/api/campaign');
         const campData = await campRes.json();
+        setMemoryCount(campData.memoryCount || 0);
 
         if (campData.isRunning) {
           if (!isProcessing) {
@@ -88,13 +90,13 @@ const App = () => {
           setIsProcessing(false);
           setProgress(0);
           setQueue(campData.queue); 
-          addLog("Background campaign sequence completed.");
+          addLog("Background campaign sequence completed or aborted.");
         }
 
       } catch (err) {
         if (status !== 'DISCONNECTED') {
           setStatus('DISCONNECTED');
-          addLog("Connection to Local Node Server lost. Is server.js running?");
+          addLog("Connection to Local Node Server lost.");
         }
       }
     };
@@ -114,6 +116,26 @@ const App = () => {
     } catch(e) {}
     setStatus('DISCONNECTED');
     addLog("Kill signal sent. Session terminated.");
+  };
+
+  const abortCampaign = async () => {
+    try {
+      await fetch('/api/abort', { method: 'POST' });
+      addLog("Abort signal sent. Stopping engine...");
+      setIsProcessing(false);
+    } catch (e) {
+      addLog("Failed to send abort signal.");
+    }
+  };
+
+  const resetMemory = async () => {
+    try {
+      await fetch('/api/reset-memory', { method: 'POST' });
+      addLog("Sent History wiped clean.");
+      setMemoryCount(0);
+    } catch (e) {
+      addLog("Failed to clear memory.");
+    }
   };
 
   const importContacts = () => {
@@ -161,6 +183,11 @@ const App = () => {
     if (status !== 'CONNECTED' || queue.length === 0) return;
     
     const pending = queue.filter(i => i.status === 'pending');
+    if (pending.length === 0) {
+      addLog("No pending contacts to send to.");
+      return;
+    }
+
     addLog(`Handing over ${pending.length} contacts to Background Node Engine...`);
 
     const payload = pending.map(item => {
@@ -179,7 +206,7 @@ const App = () => {
 
       if (res.ok) {
         setIsProcessing(true);
-        addLog("Campaign handed over successfully. You can now close this tab safely.");
+        addLog("Campaign handed over. System will auto-skip previously sent numbers.");
       } else {
         const errData = await res.json();
         addLog(`Node Engine rejected payload: ${errData.error}`);
@@ -275,12 +302,19 @@ const App = () => {
       <main className="max-w-7xl mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 relative z-10">
         <div className="lg:col-span-5 space-y-6">
           <div className="bg-[#0f172a] rounded-2xl border border-slate-800/60 p-4 md:p-5 shadow-lg">
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-3">
               <div className="flex items-center gap-2">
                 <Database size={16} className="text-blue-400 shrink-0" />
                 <h2 className="text-sm font-semibold text-slate-100">Contact List</h2>
               </div>
-              <span className="text-[9px] sm:text-[10px] text-slate-500 uppercase tracking-wider font-medium bg-slate-800/50 px-2 py-1 rounded">10-Digit / CSV</span>
+              <button 
+                onClick={resetMemory}
+                disabled={isProcessing || memoryCount === 0}
+                className="flex items-center gap-1.5 text-[9px] sm:text-[10px] text-rose-400 hover:text-rose-300 disabled:opacity-30 uppercase tracking-wider font-semibold bg-rose-500/10 px-2 py-1 rounded border border-rose-500/20 transition-all w-fit"
+                title="Clear the registry of previously sent numbers"
+              >
+                <RotateCcw size={10} /> Clear Memory ({memoryCount})
+              </button>
             </div>
             <textarea 
               className="w-full h-32 md:h-36 bg-[#020617] border border-slate-800/80 rounded-xl p-3 text-xs sm:text-sm focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/50 outline-none transition-all placeholder:text-slate-600 font-mono"
@@ -336,7 +370,7 @@ const App = () => {
               {consoleOutput.map((log, i) => (
                 <div key={i} className="flex gap-2 md:gap-3 break-words">
                   <span className="text-slate-600 shrink-0">[{log.time}]</span>
-                  <span className={log.msg.includes('success') || log.msg.includes('CONNECTED') ? 'text-emerald-400/90' : (log.msg.includes('Error') || log.msg.includes('lost') || log.msg.includes('Failed') ? 'text-rose-400/90' : 'text-slate-400')}>
+                  <span className={log.msg.includes('success') || log.msg.includes('CONNECTED') ? 'text-emerald-400/90' : (log.msg.includes('Error') || log.msg.includes('lost') || log.msg.includes('Failed') || log.msg.includes('abort') ? 'text-rose-400/90' : 'text-slate-400')}>
                     {log.msg}
                   </span>
                 </div>
@@ -393,14 +427,22 @@ const App = () => {
                   </button>
                 )}
                 
-                <button 
-                  onClick={startBulkProcess}
-                  disabled={isProcessing || status !== 'CONNECTED' || queue.filter(q => q.status === 'pending').length === 0}
-                  className="flex-1 sm:flex-none flex justify-center items-center gap-2 px-4 md:px-5 py-2 md:py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 rounded-xl text-xs md:text-sm font-bold transition-all shadow-[0_0_20px_rgba(16,185,129,0.15)]"
-                >
-                  {isProcessing ? <Loader2 size={16} className="animate-spin"/> : <Play size={16}/>}
-                  {isProcessing ? 'Running...' : 'Start'}
-                </button>
+                {isProcessing ? (
+                  <button 
+                    onClick={abortCampaign}
+                    className="flex-1 sm:flex-none flex justify-center items-center gap-2 px-4 md:px-5 py-2 md:py-2.5 bg-rose-500 hover:bg-rose-400 text-slate-950 rounded-xl text-xs md:text-sm font-bold transition-all shadow-[0_0_20px_rgba(244,63,94,0.2)]"
+                  >
+                    <Ban size={16}/> Abort
+                  </button>
+                ) : (
+                  <button 
+                    onClick={startBulkProcess}
+                    disabled={status !== 'CONNECTED' || queue.filter(q => q.status === 'pending').length === 0}
+                    className="flex-1 sm:flex-none flex justify-center items-center gap-2 px-4 md:px-5 py-2 md:py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 rounded-xl text-xs md:text-sm font-bold transition-all shadow-[0_0_20px_rgba(16,185,129,0.15)]"
+                  >
+                    <Play size={16}/> Start
+                  </button>
+                )}
               </div>
             </div>
 
@@ -429,27 +471,34 @@ const App = () => {
                     className={`flex items-center justify-between p-3 md:p-4 rounded-xl md:rounded-2xl border transition-all ${
                       item.status === 'sent' 
                         ? 'bg-[#0f172a]/40 border-slate-800/40 opacity-50' 
+                        : item.status === 'skipped'
+                        ? 'bg-slate-900/40 border-slate-800/60 opacity-60'
                         : item.status === 'failed' 
                         ? 'bg-rose-950/20 border-rose-900/40' 
                         : 'bg-[#0f172a] border-slate-700/50 hover:border-emerald-500/30 hover:shadow-lg hover:shadow-emerald-500/5'
                     }`}
                   >
                     <div className="flex items-center gap-3 md:gap-4 overflow-hidden">
-                      <div className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center font-bold text-xs md:text-sm shadow-inner ${item.status === 'sent' ? 'bg-slate-800/80 text-slate-500' : item.status === 'failed' ? 'bg-rose-900/50 text-rose-400' : 'bg-slate-800 text-emerald-400 border border-slate-700'}`}>
+                      <div className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center font-bold text-xs md:text-sm shadow-inner ${item.status === 'sent' ? 'bg-slate-800/80 text-slate-500' : item.status === 'skipped' ? 'bg-slate-800/50 text-slate-600' : item.status === 'failed' ? 'bg-rose-900/50 text-rose-400' : 'bg-slate-800 text-emerald-400 border border-slate-700'}`}>
                         {item.name[0].toUpperCase()}
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs md:text-sm font-semibold text-slate-200 truncate">{item.name}</span>
+                          <span className={`text-xs md:text-sm font-semibold truncate ${item.status === 'skipped' ? 'text-slate-500 line-through decoration-slate-700' : 'text-slate-200'}`}>{item.name}</span>
                           {item.varId && <span className="hidden sm:inline-block text-[10px] text-slate-500 font-mono bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800 truncate">#{item.varId}</span>}
                         </div>
-                        <p className="text-[11px] md:text-xs font-mono text-slate-400 mt-0.5 md:mt-1">+{item.number}</p>
+                        <p className={`text-[11px] md:text-xs font-mono mt-0.5 md:mt-1 ${item.status === 'skipped' ? 'text-slate-600' : 'text-slate-400'}`}>+{item.number}</p>
                       </div>
                     </div>
                     
                     <div className="flex items-center shrink-0 ml-2">
                       {item.status === 'pending' ? (
                         <span className="text-[9px] md:text-[10px] font-semibold text-slate-500 uppercase tracking-wider border border-slate-700/50 bg-slate-800/50 px-2 py-1 md:px-2.5 rounded-lg">Pending</span>
+                      ) : item.status === 'skipped' ? (
+                        <div className="flex items-center gap-1 text-slate-500 text-[9px] md:text-[10px] font-bold uppercase tracking-wider bg-slate-900 border border-slate-800 px-2 py-1 md:px-2.5 rounded-lg">
+                          <FastForward size={12} className="hidden sm:block"/> 
+                          <span>Skipped</span>
+                        </div>
                       ) : item.status === 'failed' ? (
                         <span className="text-[9px] md:text-[10px] font-semibold text-rose-400 uppercase tracking-wider border border-rose-900/50 bg-rose-950/50 px-2 py-1 md:px-2.5 rounded-lg">Failed</span>
                       ) : (
@@ -467,7 +516,7 @@ const App = () => {
             <div className="p-4 border-t border-slate-800/60 bg-[#0f172a] flex justify-between items-center hidden sm:flex">
               <div className="flex items-center gap-2 text-slate-500 text-[10px] font-semibold uppercase tracking-wider">
                 <ShieldCheck size={14} className="text-emerald-500" />
-                Background Server Active — You can close this tab
+                Background Server Active — Auto-Skips previously sent numbers
               </div>
             </div>
           </div>
