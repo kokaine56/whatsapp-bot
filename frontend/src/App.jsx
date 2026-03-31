@@ -22,7 +22,7 @@ import {
 
 const App = () => {
   const [numbersInput, setNumbersInput] = useState('');
-  const [message, setMessage] = useState('Hello {name}, your order #{id} is ready!');
+  const [message, setMessage] = useState('Hello, this is a message for {id}!');
   const [queue, setQueue] = useState([]);
   const [logs, setLogs] = useState([]);
   const [status, setStatus] = useState('DISCONNECTED'); // DISCONNECTED, PAIRING, CONNECTED
@@ -90,13 +90,30 @@ const App = () => {
     
     const newItems = [];
     for (const line of lines) {
-      const [name, number, extraId] = line.split(/[,,| ]+/);
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+
+      let name = 'Client';
+      let number = '';
+      let extraId = Math.floor(1000 + Math.random() * 9000).toString();
+
+      // Smart Parser: Handle both "Just Numbers" and "Name, Number, ID"
+      if (trimmed.includes(',')) {
+        const parts = trimmed.split(',').map(p => p.trim());
+        name = parts[0] || 'Client';
+        number = (parts[1] || '').replace(/\D/g, '');
+        extraId = parts[2] || extraId;
+      } else {
+        // Assume the entire line is just a number
+        number = trimmed.replace(/\D/g, '');
+      }
+
       if (number && number.length >= 10) {
         newItems.push({
           id: Math.random().toString(36).substr(2, 9),
-          name: name || 'Client',
-          number: number.replace(/\D/g, ''),
-          varId: extraId || Math.floor(1000 + Math.random() * 9000),
+          name: name,
+          number: number,
+          varId: extraId,
           status: 'pending'
         });
       }
@@ -178,7 +195,7 @@ const App = () => {
               <Layers size={20} />
             </div>
             <div>
-              <h1 className="text-sm font-black tracking-widest text-white uppercase">WA-NODE-MANAGER v3.0 (LIVE)</h1>
+              <h1 className="text-sm font-black tracking-widest text-white uppercase">WA-NODE-MANAGER v3.1 (LIVE)</h1>
               <div className="flex items-center gap-2 mt-1">
                 <div className={`w-2 h-2 rounded-full ${status === 'CONNECTED' ? 'bg-green-500 animate-pulse' : (status === 'PAIRING' ? 'bg-yellow-500 animate-pulse' : 'bg-red-500')}`}></div>
                 <span className="text-[10px] font-bold opacity-60 tracking-tighter uppercase">{status}</span>
@@ -226,11 +243,11 @@ const App = () => {
           <div className="bg-[#1e293b] rounded-xl border border-slate-800 p-5 shadow-xl">
             <div className="flex items-center gap-2 mb-4">
               <Database size={16} className="text-blue-400" />
-              <h2 className="text-xs font-black uppercase text-white tracking-widest">CSV / Raw Data</h2>
+              <h2 className="text-xs font-black uppercase text-white tracking-widest">List of Numbers</h2>
             </div>
             <textarea 
               className="w-full h-32 bg-[#0f172a] border border-slate-700 rounded-lg p-3 text-xs focus:border-emerald-500 outline-none transition-all"
-              placeholder="Name, Number, ID&#10;John, 919876543210, 101&#10;Alice, 447700900123, 102"
+              placeholder="Paste numbers here (one per line)&#10;919876543210&#10;447700900123"
               value={numbersInput}
               onChange={(e) => setNumbersInput(e.target.value)}
             />
