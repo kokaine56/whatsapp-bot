@@ -36,7 +36,7 @@ const App = () => {
   const [delayInterval, setDelayInterval] = useState(30);
   
   // --- Pairing State ---
-  const [pairingMethod, setPairingMethod] = useState('qr'); // 'qr' | 'phone'
+  const [pairingMethod, setPairingMethod] = useState('qr'); 
   const [loginPhone, setLoginPhone] = useState('');
   const [pairingCode, setPairingCode] = useState(null);
   const [isRequestingCode, setIsRequestingCode] = useState(false);
@@ -77,7 +77,6 @@ const App = () => {
           setStatus(data.status);
           if (data.status === 'CONNECTED') {
             addLog("WhatsApp Session Authorized & Connected!");
-            // Reset pairing states upon successful connection
             setPairingCode(null);
             setLoginPhone('');
           }
@@ -137,6 +136,7 @@ const App = () => {
     
     setIsRequestingCode(true);
     setPairingError('');
+    addLog(`Sending request... Please wait up to 20 seconds.`)
     
     try {
       const res = await fetch('/api/pair-phone', {
@@ -148,12 +148,14 @@ const App = () => {
       
       if (res.ok) {
         setPairingCode(data.code);
-        addLog(`Pairing code generated for ${loginPhone}`);
+        addLog(`Pairing code generated successfully.`);
       } else {
         setPairingError(data.error || 'Failed to get code.');
+        addLog(`Pairing Error: ${data.error}`);
       }
     } catch (err) {
       setPairingError('Network error connecting to backend.');
+      addLog(`Network Error trying to reach backend.`);
     } finally {
       setIsRequestingCode(false);
     }
@@ -523,7 +525,6 @@ const App = () => {
           <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-300"></div>
           <div className="bg-[#0f172a] rounded-[2rem] border border-slate-700/60 shadow-2xl max-w-sm w-full p-6 md:p-8 text-center animate-in zoom-in slide-in-from-bottom-8 duration-400 relative z-10">
              
-             {/* Toggle Pairing Mode */}
              <div className="flex bg-slate-900 rounded-xl p-1 mb-6 border border-slate-800">
                <button 
                  onClick={() => { setPairingMethod('qr'); setPairingCode(null); }} 
@@ -570,11 +571,11 @@ const App = () => {
                          type="text" 
                          value={loginPhone}
                          onChange={(e) => setLoginPhone(e.target.value)}
-                         placeholder="Phone No. with Code (e.g. 91987654321)"
-                         className="w-full bg-[#020617] border border-slate-800/80 focus:border-emerald-500/50 rounded-xl p-3.5 text-sm outline-none transition-all placeholder:text-slate-600 text-center font-mono"
+                         placeholder="Phone No. (e.g. 9876543210)"
+                         className="w-full bg-[#020617] border border-slate-800/80 focus:border-emerald-500/50 rounded-xl p-3.5 text-sm outline-none transition-all placeholder:text-slate-600 text-center font-mono text-white"
                        />
                      </div>
-                     {pairingError && <p className="text-rose-400 text-[10px] font-semibold">{pairingError}</p>}
+                     {pairingError && <p className="text-rose-400 text-[10px] font-semibold text-center">{pairingError}</p>}
                      <button 
                        type="submit"
                        disabled={isRequestingCode || !loginPhone}
