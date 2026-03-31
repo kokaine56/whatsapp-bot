@@ -17,7 +17,8 @@ import {
   AlertTriangle,
   Timer,
   Lock,
-  KeyRound
+  KeyRound,
+  Phone
 } from 'lucide-react';
 
 const App = () => {
@@ -34,6 +35,13 @@ const App = () => {
   const [qrData, setQrData] = useState(null);
   const [delayInterval, setDelayInterval] = useState(30);
   
+  // --- Pairing State ---
+  const [pairingMethod, setPairingMethod] = useState('qr'); // 'qr' | 'phone'
+  const [loginPhone, setLoginPhone] = useState('');
+  const [pairingCode, setPairingCode] = useState(null);
+  const [isRequestingCode, setIsRequestingCode] = useState(false);
+  const [pairingError, setPairingError] = useState('');
+
   const [consoleOutput, setConsoleOutput] = useState([
     { time: new Date().toLocaleTimeString(), msg: "UI Initialized. Waiting for Local Node Server..." }
   ]);
@@ -56,7 +64,7 @@ const App = () => {
     }
   };
 
-  // 1. Live Server Polling (Only runs if authenticated)
+  // 1. Live Server & Background Campaign Polling
   useEffect(() => {
     if (!isAuthenticated) return;
 
@@ -67,14 +75,31 @@ const App = () => {
         
         if (data.status !== status) {
           setStatus(data.status);
-          if (data.status === 'CONNECTED') addLog("WhatsApp Session Authorized & Connected!");
-          if (data.status === 'PAIRING') addLog("Engine requires QR Authorization.");
+          if (data.status === 'CONNECTED') {
+            addLog("WhatsApp Session Authorized & Connected!");
+            // Reset pairing states upon successful connection
+            setPairingCode(null);
+            setLoginPhone('');
+          }
+          if (data.status === 'PAIRING') addLog("Engine requires Authorization.");
         }
-        
-        if (data.qr) {
-          setQrData(data.qr);
-        } else {
-          setQrData(null);
+        setQrData(data.qr || null);
+
+        const campRes = await fetch('/api/campaign');
+        const campData = await campRes.json();
+
+        if (campData.isRunning) {
+          if (!isProcessing) {
+            addLog("Restored live session from Background Server.");
+            setIsProcessing(true);
+          }
+          setQueue(campData.queue);
+          setProgress((campData.sentCount / campData.totalCount) * 100);
+        } else if (isProcessing && !campData.isRunning) {
+          setIsProcessing(false);
+          setProgress(0);
+          setQueue(campData.queue); 
+          addLog("Background campaign sequence completed.");
         }
 
       } catch (err) {
@@ -87,11 +112,14 @@ const App = () => {
 
     const interval = setInterval(checkServerStatus, 2000);
     return () => clearInterval(interval);
-  }, [status, isAuthenticated]);
+  }, [status, isAuthenticated, isProcessing]);
 
   const handleConnect = () => {
     setStatus('PAIRING');
-    addLog("Requesting QR code from Node server...");
+    setPairingMethod('qr');
+    setPairingCode(null);
+    setPairingError('');
+    addLog("Requesting authentication from Node server...");
   };
 
   const handleDisconnect = async () => {
@@ -99,7 +127,36 @@ const App = () => {
       await fetch('/api/logout', { method: 'POST' });
     } catch(e) {}
     setStatus('DISCONNECTED');
+    setPairingCode(null);
     addLog("Kill signal sent. Session terminated.");
+  };
+
+  const requestPhonePairing = async (e) => {
+    e.preventDefault();
+    if (!loginPhone.trim()) return;
+    
+    setIsRequestingCode(true);
+    setPairingError('');
+    
+    try {
+      const res = await fetch('/api/pair-phone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phoneNumber: loginPhone })
+      });
+      const data = await res.json();
+      
+      if (res.ok) {
+        setPairingCode(data.code);
+        addLog(`Pairing code generated for ${loginPhone}`);
+      } else {
+        setPairingError(data.error || 'Failed to get code.');
+      }
+    } catch (err) {
+      setPairingError('Network error connecting to backend.');
+    } finally {
+      setIsRequestingCode(false);
+    }
   };
 
   const importContacts = () => {
@@ -145,55 +202,34 @@ const App = () => {
 
   const startBulkProcess = async () => {
     if (status !== 'CONNECTED' || queue.length === 0) return;
-    setIsProcessing(true);
     
     const pending = queue.filter(i => i.status === 'pending');
-    addLog(`Starting campaign for ${pending.length} contacts with anti-ban gaps...`);
+    addLog(`Handing over ${pending.length} contacts to Background Node Engine...`);
 
-    let completed = 0;
-
-    for (let i = 0; i < pending.length; i++) {
-      const item = pending[i];
+    const payload = pending.map(item => {
       const personalized = message
         .replace(/{name}/g, item.name)
         .replace(/{id}/g, item.varId);
+      return { id: item.id, number: item.number, name: item.name, message: personalized };
+    });
 
-      try {
-        const res = await fetch('/api/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ 
-            queue: [{ id: item.id, number: item.number, name: item.name, message: personalized }] 
-          })
-        });
+    try {
+      const res = await fetch('/api/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ queue: payload, delayInterval: delayInterval })
+      });
 
-        if (res.ok) {
-          setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'sent' } : q));
-          completed++;
-          setProgress((completed / pending.length) * 100);
-          addLog(`[${completed}/${pending.length}] Dispatched to ${item.number}`);
-
-          if (i < pending.length - 1) {
-            const baseMs = delayInterval * 1000;
-            const minMs = baseMs * 0.7; 
-            const maxMs = baseMs * 1.3; 
-            const randomizedDelay = Math.floor(Math.random() * (maxMs - minMs + 1) + minMs);
-            
-            addLog(`Human simulation: Resting for ${(randomizedDelay / 1000).toFixed(1)}s...`);
-            await new Promise(resolve => setTimeout(resolve, randomizedDelay));
-          }
-        } else {
-          addLog(`Failed payload for ${item.number}.`);
-        }
-      } catch (err) {
-        addLog("Network Error: Could not reach Node Engine.");
-        break; 
+      if (res.ok) {
+        setIsProcessing(true);
+        addLog("Campaign handed over successfully. You can now close this tab safely.");
+      } else {
+        const errData = await res.json();
+        addLog(`Node Engine rejected payload: ${errData.error}`);
       }
+    } catch (err) {
+      addLog("Network Error: Could not reach Node Engine.");
     }
-
-    setIsProcessing(false);
-    setProgress(0);
-    addLog("Campaign sequence successfully completed.");
   };
 
   // --- Render Lockscreen ---
@@ -249,7 +285,6 @@ const App = () => {
   // --- Render Main Dashboard ---
   return (
     <div className="min-h-screen bg-[#020617] text-slate-300 font-sans selection:bg-emerald-500/30">
-      {/* Mobile-Optimized Header */}
       <header className="border-b border-slate-800/60 bg-[#0f172a]/80 backdrop-blur-xl sticky top-0 z-40 p-4 shadow-sm">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row justify-between items-center gap-4">
           <div className="flex items-center gap-3 w-full sm:w-auto">
@@ -281,10 +316,7 @@ const App = () => {
       </header>
 
       <main className="max-w-7xl mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 relative z-10">
-        
-        {/* Left Column - Setup */}
         <div className="lg:col-span-5 space-y-6">
-          
           <div className="bg-[#0f172a] rounded-2xl border border-slate-800/60 p-4 md:p-5 shadow-lg">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
@@ -298,10 +330,11 @@ const App = () => {
               placeholder="Paste numbers here (one per line)&#10;919876543210&#10;447700900123"
               value={numbersInput}
               onChange={(e) => setNumbersInput(e.target.value)}
+              disabled={isProcessing}
             />
             <button 
               onClick={importContacts}
-              disabled={!numbersInput.trim()}
+              disabled={!numbersInput.trim() || isProcessing}
               className="w-full mt-4 py-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-2 border border-slate-700/50 shadow-sm"
             >
               <Plus size={16}/> Add to Queue
@@ -317,6 +350,7 @@ const App = () => {
               className="w-full h-32 md:h-36 bg-[#020617] border border-slate-800/80 rounded-xl p-3 text-xs sm:text-sm focus:border-purple-500/50 focus:ring-1 focus:ring-purple-500/50 outline-none transition-all resize-none placeholder:text-slate-600 leading-relaxed"
               value={message}
               onChange={(e) => setMessage(e.target.value)}
+              disabled={isProcessing}
             />
             <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex gap-2">
@@ -354,10 +388,8 @@ const App = () => {
           </div>
         </div>
 
-        {/* Right Column - Queue */}
         <div className="lg:col-span-7 space-y-6">
           <div className="bg-[#0f172a] rounded-3xl border border-slate-800/60 shadow-xl flex flex-col h-[500px] sm:h-full sm:min-h-[720px] overflow-hidden">
-            
             <div className="p-4 md:p-6 border-b border-slate-800/60 flex flex-col sm:flex-row sm:justify-between sm:items-center bg-[#0f172a] gap-4">
               <div className="flex items-center gap-3">
                 <div className="p-2 md:p-2.5 bg-emerald-500/10 text-emerald-400 rounded-xl border border-emerald-500/20 shrink-0">
@@ -440,11 +472,13 @@ const App = () => {
                     className={`flex items-center justify-between p-3 md:p-4 rounded-xl md:rounded-2xl border transition-all ${
                       item.status === 'sent' 
                         ? 'bg-[#0f172a]/40 border-slate-800/40 opacity-50' 
+                        : item.status === 'failed' 
+                        ? 'bg-rose-950/20 border-rose-900/40' 
                         : 'bg-[#0f172a] border-slate-700/50 hover:border-emerald-500/30 hover:shadow-lg hover:shadow-emerald-500/5'
                     }`}
                   >
                     <div className="flex items-center gap-3 md:gap-4 overflow-hidden">
-                      <div className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center font-bold text-xs md:text-sm shadow-inner ${item.status === 'sent' ? 'bg-slate-800/80 text-slate-500' : 'bg-slate-800 text-emerald-400 border border-slate-700'}`}>
+                      <div className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center font-bold text-xs md:text-sm shadow-inner ${item.status === 'sent' ? 'bg-slate-800/80 text-slate-500' : item.status === 'failed' ? 'bg-rose-900/50 text-rose-400' : 'bg-slate-800 text-emerald-400 border border-slate-700'}`}>
                         {item.name[0].toUpperCase()}
                       </div>
                       <div className="min-w-0">
@@ -459,6 +493,8 @@ const App = () => {
                     <div className="flex items-center shrink-0 ml-2">
                       {item.status === 'pending' ? (
                         <span className="text-[9px] md:text-[10px] font-semibold text-slate-500 uppercase tracking-wider border border-slate-700/50 bg-slate-800/50 px-2 py-1 md:px-2.5 rounded-lg">Pending</span>
+                      ) : item.status === 'failed' ? (
+                        <span className="text-[9px] md:text-[10px] font-semibold text-rose-400 uppercase tracking-wider border border-rose-900/50 bg-rose-950/50 px-2 py-1 md:px-2.5 rounded-lg">Failed</span>
                       ) : (
                         <div className="flex items-center gap-1.5 text-emerald-400 text-[9px] md:text-[10px] font-bold uppercase tracking-wider bg-emerald-500/10 border border-emerald-500/20 px-2 py-1 md:px-2.5 rounded-lg">
                           <CheckCircle2 size={12} className="hidden sm:block"/> 
@@ -474,39 +510,95 @@ const App = () => {
             <div className="p-4 border-t border-slate-800/60 bg-[#0f172a] flex justify-between items-center hidden sm:flex">
               <div className="flex items-center gap-2 text-slate-500 text-[10px] font-semibold uppercase tracking-wider">
                 <ShieldCheck size={14} className="text-emerald-500" />
-                Randomized interval variance (±30%) applied automatically
+                Background Server Active — You can close this tab
               </div>
             </div>
           </div>
         </div>
       </main>
 
+      {/* Connection Modal (QR or Phone Number) */}
       {status === 'PAIRING' && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-300"></div>
           <div className="bg-[#0f172a] rounded-[2rem] border border-slate-700/60 shadow-2xl max-w-sm w-full p-6 md:p-8 text-center animate-in zoom-in slide-in-from-bottom-8 duration-400 relative z-10">
-             <div className="w-14 h-14 md:w-16 md:h-16 bg-emerald-500/10 text-emerald-400 rounded-2xl flex items-center justify-center mx-auto mb-4 md:mb-5 border border-emerald-500/20">
-                <Smartphone size={28} />
-             </div>
-             <h2 className="text-lg md:text-xl font-bold text-white mb-2 tracking-tight">Pair WhatsApp</h2>
-             <p className="text-[11px] md:text-xs text-slate-400 font-medium mb-6 md:mb-8 leading-relaxed">Open WhatsApp on your phone, navigate to Linked Devices, and scan this code.</p>
              
-             <div className="bg-white p-3 rounded-2xl inline-block shadow-2xl relative min-w-[200px] min-h-[200px] flex items-center justify-center border-4 border-slate-800">
-                {qrData ? (
-                   <>
-                    <img src={qrData} alt="WhatsApp QR Code" className="w-48 h-48 object-contain relative z-10" />
-                    <div className="absolute top-0 left-0 w-full h-1 bg-emerald-500 animate-scan z-20 shadow-[0_0_10px_rgba(16,185,129,0.8)]" style={{ animation: 'scan 2.5s ease-in-out infinite alternate' }}></div>
-                   </>
-                ) : (
-                   <div className="flex flex-col items-center justify-center py-12 px-8">
-                      <Loader2 size={32} className="text-emerald-500 animate-spin mb-4" />
-                      <span className="text-[10px] text-slate-500 font-semibold uppercase tracking-widest">Generating QR...</span>
-                   </div>
-                )}
+             {/* Toggle Pairing Mode */}
+             <div className="flex bg-slate-900 rounded-xl p-1 mb-6 border border-slate-800">
+               <button 
+                 onClick={() => { setPairingMethod('qr'); setPairingCode(null); }} 
+                 className={`flex-1 flex items-center justify-center gap-2 text-xs font-semibold py-2 rounded-lg transition-all ${pairingMethod === 'qr' ? 'bg-slate-800 text-emerald-400 shadow-sm' : 'text-slate-500 hover:text-slate-300'}`}
+               >
+                 <QrCode size={14} /> Scan QR
+               </button>
+               <button 
+                 onClick={() => setPairingMethod('phone')} 
+                 className={`flex-1 flex items-center justify-center gap-2 text-xs font-semibold py-2 rounded-lg transition-all ${pairingMethod === 'phone' ? 'bg-slate-800 text-emerald-400 shadow-sm' : 'text-slate-500 hover:text-slate-300'}`}
+               >
+                 <Phone size={14} /> Link via Phone
+               </button>
              </div>
+
+             {pairingMethod === 'qr' ? (
+               <>
+                 <h2 className="text-lg md:text-xl font-bold text-white mb-2 tracking-tight">Pair WhatsApp</h2>
+                 <p className="text-[11px] md:text-xs text-slate-400 font-medium mb-6 leading-relaxed">Open WhatsApp, navigate to Linked Devices, and scan this code.</p>
+                 
+                 <div className="bg-white p-3 rounded-2xl inline-block shadow-2xl relative min-w-[200px] min-h-[200px] flex items-center justify-center border-4 border-slate-800">
+                    {qrData ? (
+                       <>
+                        <img src={qrData} alt="WhatsApp QR Code" className="w-48 h-48 object-contain relative z-10" />
+                        <div className="absolute top-0 left-0 w-full h-1 bg-emerald-500 animate-scan z-20 shadow-[0_0_10px_rgba(16,185,129,0.8)]" style={{ animation: 'scan 2.5s ease-in-out infinite alternate' }}></div>
+                       </>
+                    ) : (
+                       <div className="flex flex-col items-center justify-center py-12 px-8">
+                          <Loader2 size={32} className="text-emerald-500 animate-spin mb-4" />
+                          <span className="text-[10px] text-slate-500 font-semibold uppercase tracking-widest">Generating QR...</span>
+                       </div>
+                    )}
+                 </div>
+               </>
+             ) : (
+               <>
+                 <h2 className="text-lg md:text-xl font-bold text-white mb-2 tracking-tight">Pair with Code</h2>
+                 <p className="text-[11px] md:text-xs text-slate-400 font-medium mb-6 leading-relaxed">Go to Linked Devices on WhatsApp and select "Link with phone number".</p>
+                 
+                 {!pairingCode ? (
+                   <form onSubmit={requestPhonePairing} className="space-y-4">
+                     <div className="text-left">
+                       <input 
+                         type="text" 
+                         value={loginPhone}
+                         onChange={(e) => setLoginPhone(e.target.value)}
+                         placeholder="Phone No. with Code (e.g. 91987654321)"
+                         className="w-full bg-[#020617] border border-slate-800/80 focus:border-emerald-500/50 rounded-xl p-3.5 text-sm outline-none transition-all placeholder:text-slate-600 text-center font-mono"
+                       />
+                     </div>
+                     {pairingError && <p className="text-rose-400 text-[10px] font-semibold">{pairingError}</p>}
+                     <button 
+                       type="submit"
+                       disabled={isRequestingCode || !loginPhone}
+                       className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-bold transition-all shadow-lg flex items-center justify-center gap-2"
+                     >
+                       {isRequestingCode ? <Loader2 size={16} className="animate-spin" /> : 'Get Pairing Code'}
+                     </button>
+                   </form>
+                 ) : (
+                   <div className="bg-[#020617] border border-slate-800 p-6 rounded-2xl">
+                     <p className="text-[10px] text-slate-500 uppercase tracking-widest font-bold mb-3">Your Unique Code</p>
+                     <h1 className="text-3xl font-mono font-bold text-emerald-400 tracking-[0.3em]">{pairingCode}</h1>
+                     <p className="text-[10px] text-slate-400 mt-4 leading-relaxed">Enter this exact 8-character code in your WhatsApp app to authorize the connection.</p>
+                   </div>
+                 )}
+               </>
+             )}
              
              <button 
-              onClick={() => setStatus('DISCONNECTED')}
+              onClick={() => {
+                setStatus('DISCONNECTED');
+                setPairingCode(null);
+                setLoginPhone('');
+              }}
               className="mt-6 md:mt-8 text-[11px] md:text-xs text-slate-500 hover:text-slate-300 font-medium transition-colors"
              >
                Cancel Connection
