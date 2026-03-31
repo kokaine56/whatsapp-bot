@@ -40,7 +40,7 @@ const client = new Client({
 client.on('qr', async (qr) => {
     currentStatus = 'PAIRING';
     qrCodeData = await qrcode.toDataURL(qr);
-    console.log('[NODE] QR Code generated. Waiting for scan or phone pairing...');
+    console.log('[NODE] Engine ready. Waiting for QR scan or Phone Pairing...');
 });
 
 client.on('ready', () => {
@@ -68,7 +68,7 @@ app.get('/api/campaign', (req, res) => {
     res.json(campaignState);
 });
 
-// Phone Number Pairing with Smart Retry Logic
+// Phone Number Pairing with Advanced Retry & Loading Logic
 app.post('/api/pair-phone', async (req, res) => {
     if (currentStatus === 'CONNECTED') {
         return res.status(400).json({ error: 'Already connected.' });
@@ -90,22 +90,33 @@ app.post('/api/pair-phone', async (req, res) => {
 
         console.log(`[NODE] Requesting pairing code for: ${cleanNumber}`);
         
+        // CRITICAL FIX: Initial delay to ensure the hidden browser has fully loaded WhatsApp Web's DOM
+        console.log(`[NODE] Waiting for WhatsApp DOM to stabilize...`);
+        await new Promise(resolve => setTimeout(resolve, 4000));
+        
         let code;
-        let retries = 4; // Try up to 4 times
+        let retries = 5; // Try up to 5 times
+        let lastError = null;
         
         while (retries > 0) {
             try {
                 // Request pairing code from WhatsApp
                 code = await client.requestPairingCode(cleanNumber);
-                break; // Break loop if successful
+                if (code) break; // Break loop if successful
             } catch (e) {
+                lastError = e;
                 retries--;
-                if (retries === 0) throw e; // Throw error on final failure
                 
-                console.log(`[NODE] WhatsApp DOM not ready. Retrying pairing code... (${retries} attempts left)`);
-                // Wait 2.5 seconds before retrying to allow WhatsApp Web to load the JS functions
-                await new Promise(resolve => setTimeout(resolve, 2500));
+                if (retries === 0) break;
+                
+                console.log(`[NODE] WhatsApp DOM not ready (Error: ${e.message}). Retrying... (${retries} attempts left)`);
+                // Wait 4 seconds between retries to allow the JS modules to load
+                await new Promise(resolve => setTimeout(resolve, 4000));
             }
+        }
+
+        if (!code) {
+            throw lastError || new Error("Timed out waiting for WhatsApp Web to initialize.");
         }
 
         console.log(`[NODE] Pairing code generated successfully: ${code}`);
@@ -113,9 +124,14 @@ app.post('/api/pair-phone', async (req, res) => {
 
     } catch (err) {
         console.error('[NODE] Pairing code error:', err.message || err);
-        res.status(500).json({ 
-            error: err.message ? `WhatsApp Error: ${err.message}` : 'Failed to generate code. Ensure the number is registered on WhatsApp.' 
-        });
+        
+        // Translate cryptic minified errors into readable ones
+        let errorMessage = err.message || 'Failed to generate code.';
+        if (errorMessage === 't' || errorMessage.includes('onCodeReceivedEvent')) {
+            errorMessage = 'WhatsApp background process is still booting up. Please wait 10 seconds and click Get Code again.';
+        }
+        
+        res.status(500).json({ error: errorMessage });
     }
 });
 
